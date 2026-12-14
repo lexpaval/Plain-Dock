@@ -11,6 +11,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Dash} from 'resource:///org/gnome/shell/ui/dash.js';
 import {MonitorConstraint, PressureBarrier} from 'resource:///org/gnome/shell/ui/layout.js';
+import {NotificationApplicationPolicy} from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/overview.js';
 
 // The overview's own ratio (overviewControls.js): the same icon size lets its
@@ -39,12 +40,48 @@ const COVERING_TYPES = new Set([
     Meta.WindowType.COMBO,
 ]);
 
-// A subclass, since only a Dash can override what its app menus do
+// A subclass, since only a Dash can override which running apps it lists,
+// how it builds app icons and what its app menus do
 const DockDash = GObject.registerClass(
 class DockDash extends Dash {
     _init(dock) {
         this._dock = dock;
+        this._badges = new WeakMap();
         super._init();
+
+        const appSystem = this._appSystem;
+        this._appSystem = {
+            get_running: () => appSystem.get_running().filter(app =>
+                !dock.isolate || dock.windowsOf(app).length > 0),
+        };
+    }
+
+    _createAppItem(app) {
+        const item = super._createAppItem(app);
+        const icon = item.child;
+        const dock = this._dock;
+
+        if (dock.isolate) {
+            // Running dot and click go by this monitor's windows only
+            icon._updateRunningStyle = () => {
+                icon._dot.visible = dock.windowsOf(app).length > 0;
+            };
+            icon._updateRunningStyle();
+
+            const activate = icon.activate.bind(icon);
+            icon.activate = button => {
+                const [win] = dock.windowsOf(app);
+                const event = Clutter.get_current_event();
+                const ctrl = event && (event.get_state() & Clutter.ModifierType.CONTROL_MASK);
+                if (win && !ctrl && button !== Clutter.BUTTON_MIDDLE)
+                    Main.activateWindow(win);
+                else
+                    activate(button);
+            };
+        }
+
+        this.updateBadge(icon);
+        return item;
     }
 
     _itemMenuStateChanged(item, opened) {
@@ -54,12 +91,43 @@ class DockDash extends Dash {
         if (!opened)
             this._dock.scheduleHide(HIDE_DELAY);
     }
+
+    icons() {
+        return this._box.get_children().map(item => item.child).filter(icon => icon?.app);
+    }
+
+    updateBadge(icon) {
+        const count = this._dock.ext.notificationCount(icon.app);
+        let badge = this._badges.get(icon);
+        if (!count) {
+            badge?.hide();
+            return;
+        }
+
+        if (!badge) {
+            const params = {
+                x_expand: true,
+                y_expand: true,
+                x_align: Clutter.ActorAlign.END,
+                y_align: Clutter.ActorAlign.START,
+            };
+            badge = this._dock.ext.badgeStyle === 'dot'
+                ? new St.Widget({style_class: 'plain-dock-badge-dot', ...params})
+                : new St.Label({style_class: 'plain-dock-badge', ...params});
+            icon._iconContainer.add_child(badge);
+            this._badges.set(icon, badge);
+        }
+        if (badge instanceof St.Label)
+            badge.text = count > 99 ? '99+' : `${count}`;
+        badge.show();
+    }
 });
 
 class Dock {
     constructor(ext, monitor) {
         this.ext = ext;
         this.monitor = monitor;
+        this.isolate = ext.isolate;
         this.revealed = false;
         this.menuOpen = false;
         this._shown = null;
@@ -153,6 +221,11 @@ class Dock {
         this.dash.setMaxSize(monitor.width, Math.round(height * DASH_MAX_HEIGHT_RATIO));
     }
 
+    windowsOf(app) {
+        return app.get_windows().filter(win =>
+            win.get_monitor() === this.monitor.index && !win.skip_taskbar);
+    }
+
     scheduleHide(delay) {
         this._cancelHide();
         this._hideId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
@@ -219,10 +292,14 @@ class Dock {
 
 export default class PlainDock extends Extension {
     enable() {
+        this._settings = this.getSettings();
         this._docks = [];
         this._windows = new Set();
         this._laterId = 0;
+        this._refreshPending = false;
 
+        // Settings change rarely: rebuilding the docks is all it takes
+        this._settings.connectObject('changed', () => this._build(), this);
         Main.layoutManager.connectObject('monitors-changed', () => this._build(), this);
 
         // The overview's dash sits where the primary dock is and takes over
@@ -236,12 +313,21 @@ export default class PlainDock extends Extension {
             'hidden', () => this._docks.forEach(dock => dock.sync(false)),
             this);
 
+        // Isolated docks relist their apps when a window changes monitor
+        const queueRefresh = () => {
+            if (!this.isolate)
+                return;
+            this._refreshPending = true;
+            this.queueSync();
+        };
         global.display.connectObject(
             'workareas-changed', () => this._docks.forEach(dock => dock.updateSize()),
             'window-created', (_display, win) => {
                 this._trackWindow(win);
                 this.queueSync();
             },
+            'window-entered-monitor', queueRefresh,
+            'window-left-monitor', queueRefresh,
             this);
         global.workspace_manager.connectObject('active-workspace-changed',
             () => this.queueSync(), this);
@@ -267,13 +353,36 @@ export default class PlainDock extends Extension {
         global.display.disconnectObject(this);
         Main.overview.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
+        this._settings.disconnectObject(this);
+        this._settings = null;
     }
 
     _build() {
         this._teardown();
 
-        const monitor = Main.layoutManager.primaryMonitor;
-        this._docks = monitor ? [new Dock(this, monitor)] : [];
+        const settings = this._settings;
+        const allMonitors = settings.get_boolean('all-monitors');
+        this.isolate = allMonitors && settings.get_boolean('isolate-monitors');
+        this.badgeStyle = settings.get_boolean('notification-badges')
+            ? settings.get_string('badge-style') : null;
+
+        // Only watched with badges on
+        if (this.badgeStyle) {
+            Main.messageTray.connectObject(
+                'source-added', (_tray, source) => this._trackSource(source),
+                'source-removed', (_tray, source) => {
+                    source.disconnectObject(this);
+                    this._updateBadges();
+                },
+                this);
+            for (const source of Main.messageTray.getSources())
+                this._trackSource(source);
+        }
+
+        const {monitors, primaryMonitor} = Main.layoutManager;
+        this._docks = (allMonitors ? monitors : [primaryMonitor])
+            .filter(Boolean)
+            .map(monitor => new Dock(this, monitor));
 
         const windows = this.coveringWindows();
         for (const dock of this._docks)
@@ -284,6 +393,10 @@ export default class PlainDock extends Extension {
         for (const dock of this._docks)
             dock.destroy();
         this._docks = [];
+
+        Main.messageTray.disconnectObject(this);
+        for (const source of Main.messageTray.getSources())
+            source.disconnectObject(this);
     }
 
     _trackWindow(win) {
@@ -306,6 +419,28 @@ export default class PlainDock extends Extension {
             this);
     }
 
+    _trackSource(source) {
+        source.connectObject('notify::count', () => this._updateBadges(), this);
+        this._updateBadges();
+    }
+
+    _updateBadges() {
+        for (const dock of this._docks) {
+            for (const icon of dock.dash.icons())
+                dock.dash.updateBadge(icon);
+        }
+    }
+
+    // GTK and freedesktop sources both carry the app's id in their policy
+    notificationCount(app) {
+        if (!this.badgeStyle)
+            return 0;
+        return Main.messageTray.getSources()
+            .filter(source => source.policy instanceof NotificationApplicationPolicy &&
+                `${source.policy.id}.desktop` === app.get_id())
+            .reduce((sum, source) => sum + source.count, 0);
+    }
+
     coveringWindows() {
         return global.workspace_manager.get_active_workspace().list_windows()
             .filter(win => COVERING_TYPES.has(win.get_window_type()) &&
@@ -319,6 +454,14 @@ export default class PlainDock extends Extension {
         this._laterId = global.compositor.get_laters().add(
             Meta.LaterType.BEFORE_REDRAW, () => {
                 this._laterId = 0;
+                if (this._refreshPending) {
+                    this._refreshPending = false;
+                    for (const dock of this._docks) {
+                        dock.dash._queueRedisplay();
+                        for (const icon of dock.dash.icons())
+                            icon._updateRunningStyle();
+                    }
+                }
                 const windows = this.coveringWindows();
                 for (const dock of this._docks)
                     dock.sync(true, windows);

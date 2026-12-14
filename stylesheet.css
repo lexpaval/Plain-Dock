@@ -1,0 +1,22 @@
+/* Badges sit on the icon's top-right corner: the margins skip the dash
+   tile's padding around the icon. */
+
+.plain-dock-badge {
+  background-color: -st-accent-color;
+  color: -st-accent-fg-color;
+  border-radius: 999px;
+  min-width: 1.5em;
+  padding: 0.1em 0.4em;
+  margin: 16px 6px 0 0;
+  font-size: 9pt;
+  font-weight: bold;
+  text-align: center;
+}
+
+.plain-dock-badge-dot {
+  background-color: -st-accent-color;
+  border-radius: 999px;
+  width: 10px;
+  height: 10px;
+  margin: 18px 14px 0 0;
+}
