@@ -270,12 +270,13 @@ class Dock {
             return;
         }
 
-        // Hidden only after sliding out: the slot keeps its size until then
+        // Hidden only after sliding out: the slot keeps its size until then.
+        // The overview's curves: sine coming in, quad going out.
         dash.show();
         dash.ease({
             translation_y: show ? 0 : height,
             duration: ANIMATION_TIME,
-            mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+            mode: show ? Clutter.AnimationMode.EASE_OUT_SINE : Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => {
                 if (!show)
                     dash.hide();
