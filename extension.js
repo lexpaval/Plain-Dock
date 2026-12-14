@@ -10,7 +10,7 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Dash} from 'resource:///org/gnome/shell/ui/dash.js';
-import {MonitorConstraint, PressureBarrier} from 'resource:///org/gnome/shell/ui/layout.js';
+import {PressureBarrier} from 'resource:///org/gnome/shell/ui/layout.js';
 import {NotificationApplicationPolicy} from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/overview.js';
 
@@ -138,22 +138,14 @@ class Dock {
         this.dash = new DockDash(this);
         this.dash.track_hover = true;
 
-        // The slot clips the dash, so it slides in and out at the screen edge
-        this._slot = new St.Bin({
-            child: this.dash,
-            clip_to_allocation: true,
-            x_expand: true,
-            y_expand: true,
-            x_align: Clutter.ActorAlign.CENTER,
-            y_align: Clutter.ActorAlign.END,
-        });
-        this._holder = new St.Widget({layout_manager: new Clutter.BinLayout()});
-        this._holder.add_constraint(new MonitorConstraint({index: monitor.index}));
-        this._holder.add_child(this._slot);
-        Main.layoutManager.addChrome(this._holder, {trackFullscreen: true});
+        // The slot clips the dash, so it slides in and out at the screen edge.
+        // Sized to the dash, it is 0x0 while the dash is hidden: drag and drop
+        // picks every actor, reactive or not, and must not find the dock.
+        this._slot = new St.Bin({child: this.dash, clip_to_allocation: true});
+        Main.layoutManager.addChrome(this._slot, {trackFullscreen: true});
 
         // At shell shutdown the stage goes before the extension is disabled
-        this._holder.connect('destroy', () => (this._destroyed = true));
+        this._slot.connect('destroy', () => (this._destroyed = true));
 
         this.dash.showAppsButton.connectObject('notify::checked', button => {
             if (!button.checked)
@@ -209,7 +201,7 @@ class Dock {
             this._barrier.destroy();
         }
         this._pressure.destroy();
-        this._holder.destroy();
+        this._slot.destroy();
     }
 
     updateSize() {
@@ -250,11 +242,14 @@ class Dock {
             return;
 
         // The dock's place when shown, also while it is hidden
-        const {monitor} = this;
-        const [, width] = this._slot.get_preferred_width(-1);
-        const [, height] = this._slot.get_preferred_height(width);
+        const {monitor, dash} = this;
+        const [, width] = dash.get_preferred_width(-1);
+        const [, height] = dash.get_preferred_height(width);
         const left = monitor.x + Math.floor((monitor.width - width) / 2);
         const bottom = monitor.y + monitor.height;
+        // Only on a change: an unchanged position would still queue a layout
+        if (this._slot.x !== left || this._slot.y !== bottom - height)
+            this._slot.set_position(left, bottom - height);
         const covered = windows.some(win => {
             const r = win.get_frame_rect();
             return r.x < left + width && r.x + r.width > left &&
@@ -267,24 +262,23 @@ class Dock {
             return;
         this._shown = show;
 
-        const {dash} = this;
-        const translationY = show ? 0 : dash.get_preferred_height(-1)[1];
         dash.remove_transition('translation-y');
 
         if (!animate) {
-            dash.translation_y = translationY;
-            this._slot.visible = show;
+            dash.translation_y = show ? 0 : height;
+            dash.visible = show;
             return;
         }
 
-        this._slot.show();
+        // Hidden only after sliding out: the slot keeps its size until then
+        dash.show();
         dash.ease({
-            translation_y: translationY,
+            translation_y: show ? 0 : height,
             duration: ANIMATION_TIME,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             onComplete: () => {
                 if (!show)
-                    this._slot.hide();
+                    dash.hide();
             },
         });
     }
@@ -296,13 +290,20 @@ export default class PlainDock extends Extension {
         this._docks = [];
         this._windows = new Set();
         this._laterId = 0;
+        this._buildPending = false;
         this._refreshPending = false;
 
-        // Settings change rarely: rebuilding the docks is all it takes
-        this._settings.connectObject('changed', () => this._build(), this);
-        Main.layoutManager.connectObject('monitors-changed', () => this._build(), this);
+        // Settings change rarely: rebuilding the docks is all it takes. Queued,
+        // so a burst of changes rebuilds once, a frame later.
+        const queueBuild = () => {
+            this._buildPending = true;
+            this.queueSync();
+        };
+        this._settings.connectObject('changed', queueBuild, this);
+        Main.layoutManager.connectObject('monitors-changed', queueBuild, this);
 
-        // The overview's dash sits where the primary dock is and takes over
+        // The overview's dash sits where the primary dock is and takes over.
+        // The docks sit out the overview and catch up when it closes.
         Main.overview.connectObject(
             'showing', () => {
                 for (const dock of this._docks) {
@@ -310,7 +311,7 @@ export default class PlainDock extends Extension {
                     dock.sync(false);
                 }
             },
-            'hidden', () => this._docks.forEach(dock => dock.sync(false)),
+            'hidden', () => this._syncAll(false),
             this);
 
         // Isolated docks relist their apps when a window changes monitor
@@ -449,23 +450,31 @@ export default class PlainDock extends Extension {
 
     // Windows move in bursts: one check per frame covers a whole drag
     queueSync() {
-        if (this._laterId)
+        if (this._laterId || Main.overview.visible)
             return;
         this._laterId = global.compositor.get_laters().add(
             Meta.LaterType.BEFORE_REDRAW, () => {
                 this._laterId = 0;
-                if (this._refreshPending) {
-                    this._refreshPending = false;
-                    for (const dock of this._docks) {
-                        dock.dash._queueRedisplay();
-                        for (const icon of dock.dash.icons())
-                            icon._updateRunningStyle();
-                    }
-                }
-                const windows = this.coveringWindows();
-                for (const dock of this._docks)
-                    dock.sync(true, windows);
+                this._syncAll(true);
                 return GLib.SOURCE_REMOVE;
             });
+    }
+
+    _syncAll(animate) {
+        if (this._buildPending) {
+            this._buildPending = false;
+            this._build();
+        }
+        if (this._refreshPending) {
+            this._refreshPending = false;
+            for (const dock of this._docks) {
+                dock.dash._queueRedisplay();
+                for (const icon of dock.dash.icons())
+                    icon._updateRunningStyle();
+            }
+        }
+        const windows = this.coveringWindows();
+        for (const dock of this._docks)
+            dock.sync(animate, windows);
     }
 }
