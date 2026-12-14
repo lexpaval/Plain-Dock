@@ -127,6 +127,7 @@ class Dock {
     constructor(ext, monitor) {
         this.ext = ext;
         this.monitor = monitor;
+        this.primary = monitor.index === Main.layoutManager.primaryIndex;
         this.isolate = ext.isolate;
         this.revealed = false;
         this.menuOpen = false;
@@ -157,7 +158,7 @@ class Dock {
         this.dash.connectObject(
             'notify::hover', () => {
                 if (this.dash.hover)
-                    this._cancelHide();
+                    this.cancelHide();
                 else
                     this.scheduleHide(HIDE_DELAY);
             },
@@ -195,7 +196,7 @@ class Dock {
     }
 
     destroy() {
-        this._cancelHide();
+        this.cancelHide();
         if (this._barrier) {
             this._pressure.removeBarrier(this._barrier);
             this._barrier.destroy();
@@ -219,7 +220,7 @@ class Dock {
     }
 
     scheduleHide(delay) {
-        this._cancelHide();
+        this.cancelHide();
         this._hideId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delay, () => {
             this._hideId = 0;
             if (!this.dash.hover && !this.menuOpen) {
@@ -230,7 +231,7 @@ class Dock {
         });
     }
 
-    _cancelHide() {
+    cancelHide() {
         if (this._hideId) {
             GLib.source_remove(this._hideId);
             this._hideId = 0;
@@ -256,8 +257,12 @@ class Dock {
                 r.y < bottom && r.y + r.height > bottom - height;
         });
 
-        const show = !Main.overview.visible &&
-            (this.revealed || this.dash.hover || this.menuOpen || !covered);
+        // In the overview the primary dock leaves its place to the overview's
+        // dash; the others stay, as GNOME has no dash there. A closing
+        // overview counts as left already.
+        const show = Main.overview.visibleTarget
+            ? !this.primary
+            : this.revealed || this.dash.hover || this.menuOpen || !covered;
         if (show === this._shown)
             return;
         this._shown = show;
@@ -303,15 +308,20 @@ export default class PlainDock extends Extension {
         this._settings.connectObject('changed', queueBuild, this);
         Main.layoutManager.connectObject('monitors-changed', queueBuild, this);
 
-        // The overview's dash sits where the primary dock is and takes over.
-        // The docks sit out the overview and catch up when it closes.
+        // The overview's dash lines up with the primary dock only while the
+        // overview is fully shown, so the primary dock covers it on the way in
+        // and out. The other docks slide to their overview or desktop place.
         Main.overview.connectObject(
             'showing', () => {
                 for (const dock of this._docks) {
                     dock.revealed = false;
-                    dock.sync(false);
+                    dock.cancelHide();
+                    if (!dock.primary)
+                        dock.sync(true);
                 }
             },
+            'shown', () => this._docks.forEach(dock => dock.sync(false)),
+            'hiding', () => this._docks.forEach(dock => dock.sync(!dock.primary)),
             'hidden', () => this._syncAll(false),
             this);
 
