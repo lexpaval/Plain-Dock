@@ -190,13 +190,26 @@ async function run(dir) {
     wm.get_workspace_by_index(0).activate(global.get_current_time());
     await wait(1200);
     expectDock('back to the covered workspace: hidden', false);
+    Main.overview.show();
+    await wait(100);
+    expectDock('overview opening over a covered dock: it stays hidden', false);
+    await wait(1400);
+    Main.overview.hide();
+    await wait(100);
+    expectDock('overview closing over a covered dock: it stays hidden', false);
+    await wait(1400);
     win.move_frame(true, 100, 100);
     await wait(1000);
 
     const dockDash = extents(dock().dash._background);
     Main.overview.show();
-    await wait(1500);
+    await wait(100);
+    expectDock('overview opening: the shown dock stays on top', true);
+    await shot('06a-overview-opening');
+    await wait(1400);
     expectDock('overview open: dock hidden', false);
+    check('overview with all monitors off: no dock on the second monitor',
+        ext()._docks.length === 1 && Main.layoutManager.monitors.length === 2);
     const overviewPoints = [[m.width / 2, m.height / 2], [m.width / 2, m.height - 50], [200, 200], [m.width - 200, m.height / 2]];
     const pickedInOverview = dockPicked(overviewPoints);
     check('overview: drag and drop never finds the dock', pickedInOverview.length === 0, pickedInOverview.join(' '));
@@ -231,7 +244,10 @@ async function run(dir) {
         `dock ${dockDash}, overview ${overviewDash}`);
     await shot('06-overview');
     Main.overview.hide();
-    await wait(1500);
+    await wait(100);
+    expectDock('overview closing: the dock is back on top', true);
+    await shot('06b-overview-closing');
+    await wait(1400);
     expectDock('overview closed: shown', true);
 
     dock().dash.showAppsButton.checked = true;
@@ -308,14 +324,28 @@ async function run(dir) {
         `shown=${shownList()}`);
     await shot('10-two-monitors');
     Main.overview.show();
-    await wait(1500);
-    check('overview hides every dock', shownList() === 'false,false', `shown=${shownList()}`);
-    const bothPoints = Main.layoutManager.monitors.flatMap(mon =>
-        [[mon.x + mon.width / 2, mon.y + mon.height / 2], [mon.x + mon.width / 2, mon.y + mon.height - 50]]);
-    const pickedBoth = dockPicked(bothPoints);
-    check('overview, two docks: drag and drop never finds a dock', pickedBoth.length === 0, pickedBoth.join(' '));
+    await wait(100);
+    check('overview opening: primary dock stays on top, the covered second slides in',
+        shownList() === 'true,true', `shown=${shownList()}`);
+    await wait(1400);
+    check('overview open: primary hands over to the overview dash, the second stays',
+        shownList() === 'false,true', `shown=${shownList()}`);
+    await shot('10b-overview-two-monitors');
+    const secondDock = [second.x + second.width / 2, second.y + second.height - 50];
+    const pickedOverview = dockPicked([...overviewPoints, [second.x + second.width / 2, second.height / 2]]);
+    check('overview, two docks: drag and drop finds no dock away from the second one',
+        pickedOverview.length === 0, pickedOverview.join(' '));
+    check('overview, two docks: the second dock takes drops where it is',
+        dockPicked([secondDock]).length === 1);
     Main.overview.hide();
-    await wait(1500);
+    await wait(100);
+    check('overview closing: primary back at once, the covered second slides away',
+        shownList() === 'true,false', `shown=${shownList()}`);
+    await wait(1400);
+    check('overview closed: the covered second stays hidden', shownList() === 'true,false',
+        `shown=${shownList()}`);
+    win.move_frame(true, 100, 100);
+    await wait(1000);
 
     // Only this monitor's apps.
     settings.set_boolean('isolate-monitors', true);
