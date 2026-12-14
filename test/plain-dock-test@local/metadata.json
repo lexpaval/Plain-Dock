@@ -1,0 +1,6 @@
+{
+    "uuid": "plain-dock-test@local",
+    "name": "Plain Dock test driver",
+    "description": "Drives Plain Dock in a headless session. Not for installing.",
+    "shell-version": ["51"]
+}

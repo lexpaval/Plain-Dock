@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Drives Plain Dock in the headless session test/run.sh starts: moves windows,
+// pushes the pointer, opens the overview, writes result.txt and screenshots.
+
+import Clutter from 'gi://Clutter';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Shell from 'gi://Shell';
+
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
+
+const UUID = 'plain-dock@lexpaval.com';
+const OUT = GLib.getenv('PD_OUT');
+const lines = [];
+let failures = 0;
+let started = false;
+
+function out(line) {
+    lines.push(line);
+    GLib.file_set_contents(`${OUT}/result.txt`, `${lines.join('\n')}\n`);
+}
+
+const wait = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+    resolve();
+    return GLib.SOURCE_REMOVE;
+}));
+
+const ext = () => Main.extensionManager.lookup(UUID).stateObj;
+const dock = () => ext()._docks[0];
+
+function extents(actor) {
+    const r = actor.get_transformed_extents();
+    return [r.origin.x, r.origin.y, r.size.width, r.size.height].map(Math.round).join(',');
+}
+
+function check(label, ok, detail = '') {
+    if (!ok)
+        failures++;
+    out(`${ok ? 'PASS' : 'FAIL'} ${label}${detail ? ` (${detail})` : ''}`);
+}
+
+function expectDock(label, shown) {
+    const d = dock();
+    check(label, d._shown === shown && d._slot.visible === shown,
+        `shown=${d._shown} revealed=${d.revealed} hover=${d.dash.hover} menu=${d.menuOpen}`);
+}
+
+async function shot(name) {
+    const file = Gio.File.new_for_path(`${OUT}/${name}.png`);
+    const stream = file.replace(null, false, Gio.FileCreateFlags.NONE, null);
+    await new Shell.Screenshot().screenshot(false, stream);
+    stream.close(null);
+}
+
+function launch(argv) {
+    return new Promise(resolve => {
+        const id = global.display.connect('window-created', (_display, win) => {
+            global.display.disconnect(id);
+            resolve(win);
+        });
+        Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
+    });
+}
+
+async function run(dir) {
+    if (Main.layoutManager._startingUp)
+        await new Promise(resolve => Main.layoutManager.connect('startup-complete', resolve));
+    await wait(1500);
+    Main.overview.hide();
+    await wait(1500);
+
+    const m = Main.layoutManager.primaryMonitor;
+    const overDock = width => [(m.width - width) / 2, m.height - 300];
+    expectDock('empty desktop: dock shown', true);
+    await shot('01-desktop');
+
+    // A modal dialog, so it has no minimize: covered by the calculator below.
+    const win = await launch(['zenity', '--text-info', '--title', 'Plain Dock test',
+        '--filename', `${dir}/metadata.json`, '--width', '500', '--height', '400']);
+    await wait(2000);
+    win.move_resize_frame(true, 100, 100, 500, 400);
+    await wait(1000);
+    expectDock('window clear of the dock: shown', true);
+    await shot('02-window-clear');
+
+    win.move_frame(true, ...overDock(500));
+    await wait(1000);
+    expectDock('window over the dock: hidden', false);
+    await shot('03-covered');
+
+    win.move_frame(true, 20, m.height - 300);
+    await wait(1000);
+    expectDock('window low but beside the dock: shown', true);
+
+    // Pointer: push against the bottom edge.
+    const seat = global.stage.context.get_backend().get_default_seat();
+    const ptr = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+    const moveTo = async (x, y) => {
+        for (let i = 0; i < 40; i++) {
+            const [px, py] = global.get_pointer();
+            if (Math.abs(px - x) < 2 && Math.abs(py - y) < 2)
+                break;
+            ptr.notify_relative_motion(GLib.get_monotonic_time(),
+                Math.max(-200, Math.min(200, x - px)), Math.max(-200, Math.min(200, y - py)));
+            await wait(16);
+        }
+    };
+    const pushBottom = async () => {
+        await moveTo(m.width / 2 + 300, m.height - 1);
+        for (let i = 0; i < 30; i++) {
+            ptr.notify_relative_motion(GLib.get_monotonic_time(), 0, 10);
+            await wait(16);
+        }
+        await wait(500);
+    };
+
+    win.move_frame(true, ...overDock(500));
+    await moveTo(m.width / 2 + 300, m.height / 2);
+    await wait(1000);
+    expectDock('covered again', false);
+    await pushBottom();
+    expectDock('after pushing the bottom edge: revealed', true);
+    await shot('04-revealed');
+    await moveTo(m.width / 2 + 300, m.height / 2);
+    await wait(1500);
+    expectDock('pointer left the revealed dock: hidden', false);
+
+    await pushBottom();
+    const icon = dock().dash._box.get_first_child().child;
+    icon.popupMenu();
+    await wait(300);
+    await moveTo(m.width / 2 + 300, m.height / 2);
+    await wait(1500);
+    expectDock('app menu open, pointer away: kept', true);
+    await shot('05-menu');
+    icon._menu.close();
+    await wait(1500);
+    expectDock('app menu closed: hidden', false);
+
+    win.move_frame(true, 100, 100);
+    await wait(1000);
+    expectDock('window moved away: shown', true);
+
+    win.maximize();
+    await wait(1200);
+    expectDock('window maximized: hidden', false);
+    win.unmaximize();
+    await wait(1200);
+    win.move_frame(true, 100, 100);
+    await wait(1000);
+    expectDock('window unmaximized: shown', true);
+
+    const calc = await launch(['gnome-calculator']);
+    await wait(2500);
+    calc.move_frame(true, ...overDock(400));
+    await wait(1000);
+    expectDock('normal window over the dock: hidden', false);
+    calc.minimize();
+    await wait(1000);
+    expectDock('covering window minimized: shown', true);
+    calc.unminimize();
+    await wait(1000);
+    expectDock('covering window restored: hidden', false);
+    calc.delete(global.get_current_time());
+    await wait(1000);
+    expectDock('covering window closed: shown', true);
+
+    win.move_frame(true, ...overDock(500));
+    await wait(1000);
+    const wm = global.workspace_manager;
+    wm.append_new_workspace(false, global.get_current_time());
+    wm.get_workspace_by_index(1).activate(global.get_current_time());
+    await wait(1200);
+    expectDock('switched to an empty workspace: shown', true);
+    wm.get_workspace_by_index(0).activate(global.get_current_time());
+    await wait(1200);
+    expectDock('back to the covered workspace: hidden', false);
+    win.move_frame(true, 100, 100);
+    await wait(1000);
+
+    const dockDash = extents(dock().dash._background);
+    Main.overview.show();
+    await wait(1500);
+    expectDock('overview open: dock hidden', false);
+    const overviewDash = extents(Main.overview.dash._background);
+    check('overview dash where the dock was', dockDash === overviewDash,
+        `dock ${dockDash}, overview ${overviewDash}`);
+    await shot('06-overview');
+    Main.overview.hide();
+    await wait(1500);
+    expectDock('overview closed: shown', true);
+
+    dock().dash.showAppsButton.checked = true;
+    await wait(1500);
+    check('dock Show Apps opens the app grid',
+        Main.overview.visible && Main.overview.dash.showAppsButton.checked &&
+        !dock().dash.showAppsButton.checked);
+    await shot('07-app-grid');
+    Main.overview.hide();
+    await wait(1500);
+
+    win.make_fullscreen();
+    await wait(1200);
+    check('fullscreen window: dock hidden', !dock()._holder.visible || !dock()._slot.visible);
+    win.unmake_fullscreen();
+    await wait(1200);
+    win.move_frame(true, 100, 100);
+    await wait(1000);
+    expectDock('fullscreen left: shown', true);
+
+    // Notification badges.
+    const settings = ext().getSettings();
+    const calc2 = await launch(['gnome-calculator']);
+    await wait(2500);
+    calc2.move_frame(true, 700, 100);
+    // GNOME drops an app's notifications when their sender exits, so the
+    // sender waits until its notification is closed, as a running app would.
+    const notify = text => Gio.Subprocess.new(['notify-send', '--wait', '-h',
+        'string:desktop-entry:org.gnome.Calculator', 'Plain Dock test', text],
+    Gio.SubprocessFlags.NONE);
+    notify('first');
+    notify('second');
+    await wait(1500);
+    const badgeOf = (d, id) => {
+        const icon = d.dash.icons().find(i => i.app.get_id() === id);
+        const badge = icon && d.dash._badges.get(icon);
+        return badge?.visible ? badge.text ?? 'dot' : null;
+    };
+    const CALC = 'org.gnome.Calculator.desktop';
+    check('two notifications: badge shows 2', badgeOf(dock(), CALC) === '2',
+        `badge=${badgeOf(dock(), CALC)}`);
+    await shot('08-badge-number');
+    settings.set_string('badge-style', 'dot');
+    await wait(1000);
+    check('dot style: badge is a dot', badgeOf(dock(), CALC) === 'dot',
+        `badge=${badgeOf(dock(), CALC)}`);
+    await shot('09-badge-dot');
+    for (const source of Main.messageTray.getSources())
+        [...source.notifications].forEach(n => n.destroy());
+    await wait(1000);
+    check('notifications cleared: no badge', badgeOf(dock(), CALC) === null);
+    settings.set_string('badge-style', 'number');
+    settings.set_boolean('notification-badges', false);
+    notify('third');
+    await wait(1000);
+    check('badges off: no badge', badgeOf(dock(), CALC) === null);
+    settings.set_boolean('notification-badges', true);
+    await wait(1000);
+
+    // All monitors.
+    const second = Main.layoutManager.monitors.find(mon => mon.index !== m.index);
+    settings.set_boolean('all-monitors', true);
+    await wait(1500);
+    const docks = () => ext()._docks;
+    const shownList = () => docks().map(d => d._shown).join(',');
+    check('all monitors: one dock each', docks().length === 2 && shownList() === 'true,true',
+        `docks=${docks().length} shown=${shownList()}`);
+    check('second dock sits on the second monitor',
+        extents(docks()[1].dash._background).startsWith(`${second.x + 625},968`),
+        extents(docks()[1].dash._background));
+    win.move_frame(true, second.x + (second.width - 500) / 2, second.height - 300);
+    await wait(1200);
+    check('window over the second dock hides only that one', shownList() === 'true,false',
+        `shown=${shownList()}`);
+    await shot('10-two-monitors');
+    Main.overview.show();
+    await wait(1500);
+    check('overview hides every dock', shownList() === 'false,false', `shown=${shownList()}`);
+    Main.overview.hide();
+    await wait(1500);
+
+    // Only this monitor's apps.
+    settings.set_boolean('isolate-monitors', true);
+    win.move_frame(true, second.x + 100, 100);
+    await wait(1500);
+    const apps = d => d.dash.icons().map(i => i.app.get_id());
+    const zenity = Shell.WindowTracker.get_default().get_window_app(win).get_id();
+    const where = () => `primary=[${apps(docks()[0]).filter(a => [CALC, zenity].includes(a))}] second=[${apps(docks()[1]).filter(a => [CALC, zenity].includes(a))}]`;
+    const dotOf = (d, id) => d.dash.icons().find(i => i.app.get_id() === id)?._dot.visible;
+    check('isolated: the window\'s app is only on its monitor\'s dock',
+        !apps(docks()[0]).includes(zenity) && apps(docks()[1]).includes(zenity), where());
+    check('isolated: pinned Calculator shows running only where its window is',
+        dotOf(docks()[0], CALC) === true && dotOf(docks()[1], CALC) === false,
+        `primary dot=${dotOf(docks()[0], CALC)} second dot=${dotOf(docks()[1], CALC)}`);
+    await shot('11-isolated');
+    win.move_frame(true, 100, 100);
+    await wait(1500);
+    check('window moved to the primary: its app follows',
+        apps(docks()[0]).includes(zenity) && !apps(docks()[1]).includes(zenity), where());
+    calc2.delete(global.get_current_time());
+    await wait(1000);
+
+    // Settings window.
+    // From outside: the shell must not block on its own D-Bus service.
+    Gio.Subprocess.new(['gnome-extensions', 'prefs', UUID], Gio.SubprocessFlags.NONE);
+    await wait(4000);
+    const prefs = global.display.list_all_windows().find(w => w.get_wm_class()?.includes('Extensions'));
+    check('settings window opens', !!prefs, prefs?.get_wm_class());
+    if (prefs) {
+        prefs.move_frame(true, 300, 150);
+        await wait(800);
+        await shot('12-settings');
+        prefs.delete(global.get_current_time());
+        await wait(800);
+    }
+
+    const ui = Main.layoutManager.uiGroup;
+    const before = ui.get_n_children();
+    Main.extensionManager.disableExtension(UUID);
+    await wait(1000);
+    const disabled = ui.get_n_children();
+    Main.extensionManager.enableExtension(UUID);
+    await wait(1500);
+    check('disable removes its actors, enable restores them',
+        disabled < before && ui.get_n_children() === before,
+        `${before} -> ${disabled} -> ${ui.get_n_children()}`);
+    expectDock('re-enabled: shown', true);
+
+    out(failures ? `${failures} FAILED` : 'ALL PASSED');
+    win.delete(global.get_current_time());
+    await wait(500);
+}
+
+export default class TestDriver extends Extension {
+    enable() {
+        // GNOME re-enables extensions enabled after one it disables: run once.
+        if (started)
+            return;
+        started = true;
+        run(Main.extensionManager.lookup(UUID).path)
+            .catch(e => out(`ERROR ${e}\n${e.stack}`))
+            .finally(() => global.context.terminate());
+    }
+
+    disable() {}
+}

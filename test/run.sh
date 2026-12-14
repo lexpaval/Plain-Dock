@@ -1,0 +1,40 @@
+#!/bin/bash
+# Runs Plain Dock in a headless GNOME Shell with its own settings and data
+# folders, so the running session is not touched. Results and screenshots go
+# to the output folder (default: a new temporary folder).
+#
+#   test/run.sh [output folder]        light theme
+#   PD_SCHEME=prefer-dark test/run.sh  dark theme
+#
+# Two 1920x1080 monitors. Needs zenity, gnome-calculator and notify-send.
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+out=${1:-$(mktemp -d)}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+glib-compile-schemas "$repo/schemas"
+mkdir -p "$out" "$work/data/gnome-shell/extensions" "$work/config" "$work/cache"
+ln -s "$repo" "$work/data/gnome-shell/extensions/plain-dock@lexpaval.com"
+ln -s "$repo/test/plain-dock-test@local" "$work/data/gnome-shell/extensions/plain-dock-test@local"
+rm -f "$out"/*.png "$out/result.txt"
+
+export XDG_DATA_HOME=$work/data XDG_CONFIG_HOME=$work/config XDG_CACHE_HOME=$work/cache
+export PD_OUT=$out PD_SCHEME=${PD_SCHEME:-default}
+unset WAYLAND_DISPLAY DISPLAY
+
+dbus-run-session -- bash -c '
+gsettings set org.gnome.shell disable-user-extensions false
+gsettings set org.gnome.shell enabled-extensions "[\"plain-dock@lexpaval.com\", \"plain-dock-test@local\"]"
+gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"
+gsettings set org.gnome.desktop.interface enable-hot-corners false
+gsettings set org.gnome.desktop.interface color-scheme "$PD_SCHEME"
+timeout 300 gnome-shell --headless --wayland --no-x11 --wayland-display plain-dock-test \
+    --virtual-monitor 1920x1080 --virtual-monitor 1920x1080 --force-animations
+' > "$out/shell.log" 2>&1 || true
+
+cat "$out/result.txt"
+grep -E 'JS (ERROR|WARNING)' "$out/shell.log" || true
+echo "Screenshots and log: $out"
+grep -q '^ALL PASSED$' "$out/result.txt"
