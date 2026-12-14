@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.plain-dock" path="/org/gnome/shell/extensions/plain-dock/">
+    <key name="all-monitors" type="b">
+      <default>false</default>
+      <summary>Show the dock on every monitor</summary>
+    </key>
+    <key name="isolate-monitors" type="b">
+      <default>false</default>
+      <summary>Each dock shows only the apps with windows on its monitor, besides pinned apps</summary>
+    </key>
+    <key name="notification-badges" type="b">
+      <default>true</default>
+      <summary>Show how many notifications each app has</summary>
+    </key>
+    <key name="badge-style" type="s">
+      <choices>
+        <choice value="number"/>
+        <choice value="dot"/>
+      </choices>
+      <default>'number'</default>
+      <summary>Badge style: number or dot</summary>
+    </key>
+  </schema>
+</schemalist>
