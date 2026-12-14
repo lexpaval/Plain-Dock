@@ -32,6 +32,15 @@ const wait = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT
 const ext = () => Main.extensionManager.lookup(UUID).stateObj;
 const dock = () => ext()._docks[0];
 
+// Drag and drop picks with PickMode.ALL: no dock actor may be its target
+function dockPicked(points) {
+    const actors = ext()._docks.flatMap(d => [d._slot, d.dash]);
+    return points.filter(([x, y]) => {
+        const target = global.stage.get_actor_at_pos(Clutter.PickMode.ALL, x, y);
+        return actors.some(a => a === target || a.contains(target));
+    }).map(p => p.join(','));
+}
+
 function extents(actor) {
     const r = actor.get_transformed_extents();
     return [r.origin.x, r.origin.y, r.size.width, r.size.height].map(Math.round).join(',');
@@ -45,7 +54,7 @@ function check(label, ok, detail = '') {
 
 function expectDock(label, shown) {
     const d = dock();
-    check(label, d._shown === shown && d._slot.visible === shown,
+    check(label, d._shown === shown && d.dash.visible === shown,
         `shown=${d._shown} revealed=${d.revealed} hover=${d.dash.hover} menu=${d.menuOpen}`);
 }
 
@@ -91,6 +100,8 @@ async function run(dir) {
     await wait(1000);
     expectDock('window over the dock: hidden', false);
     await shot('03-covered');
+    const pickedHidden = dockPicked([[m.width / 2, m.height - 50], [m.width / 2, m.height / 2]]);
+    check('hidden dock: nothing of it can be picked', pickedHidden.length === 0, pickedHidden.join(' '));
 
     win.move_frame(true, 20, m.height - 300);
     await wait(1000);
@@ -186,6 +197,35 @@ async function run(dir) {
     Main.overview.show();
     await wait(1500);
     expectDock('overview open: dock hidden', false);
+    const overviewPoints = [[m.width / 2, m.height / 2], [m.width / 2, m.height - 50], [200, 200], [m.width - 200, m.height / 2]];
+    const pickedInOverview = dockPicked(overviewPoints);
+    check('overview: drag and drop never finds the dock', pickedInOverview.length === 0, pickedInOverview.join(' '));
+
+    // The case that broke: a window dragged onto another workspace's thumbnail
+    const find = (actor, pred) => pred(actor)
+        ? actor : actor.get_children().reduce((found, child) => found ?? find(child, pred), null);
+    const center = actor => {
+        const r = actor.get_transformed_extents();
+        return [Math.round(r.origin.x + r.size.width / 2), Math.round(r.origin.y + r.size.height / 2)];
+    };
+    const preview = find(Main.layoutManager.overviewGroup, a =>
+        a.constructor.name === 'WindowPreview' && a.metaWindow === win);
+    const thumb = find(Main.layoutManager.overviewGroup, a =>
+        a.constructor.name === 'WorkspaceThumbnail' && a.metaWorkspace?.index() === 1);
+    if (preview && thumb) {
+        await moveTo(...center(preview));
+        ptr.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
+        await wait(100);
+        await moveTo(...center(thumb));
+        await wait(300);
+        ptr.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
+        await wait(1000);
+    }
+    check('overview: a window dragged onto another workspace moves there',
+        win.get_workspace().index() === 1,
+        `preview=${!!preview} thumbnail=${!!thumb} workspace=${win.get_workspace().index()}`);
+    win.change_workspace_by_index(0, false);
+    await wait(500);
     const overviewDash = extents(Main.overview.dash._background);
     check('overview dash where the dock was', dockDash === overviewDash,
         `dock ${dockDash}, overview ${overviewDash}`);
@@ -205,7 +245,7 @@ async function run(dir) {
 
     win.make_fullscreen();
     await wait(1200);
-    check('fullscreen window: dock hidden', !dock()._holder.visible || !dock()._slot.visible);
+    check('fullscreen window: dock hidden', !dock()._slot.visible || !dock().dash.visible);
     win.unmake_fullscreen();
     await wait(1200);
     win.move_frame(true, 100, 100);
@@ -270,6 +310,10 @@ async function run(dir) {
     Main.overview.show();
     await wait(1500);
     check('overview hides every dock', shownList() === 'false,false', `shown=${shownList()}`);
+    const bothPoints = Main.layoutManager.monitors.flatMap(mon =>
+        [[mon.x + mon.width / 2, mon.y + mon.height / 2], [mon.x + mon.width / 2, mon.y + mon.height - 50]]);
+    const pickedBoth = dockPicked(bothPoints);
+    check('overview, two docks: drag and drop never finds a dock', pickedBoth.length === 0, pickedBoth.join(' '));
     Main.overview.hide();
     await wait(1500);
 

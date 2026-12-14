@@ -29,6 +29,9 @@ gsettings set org.gnome.shell disable-user-extensions false
 gsettings set org.gnome.shell enabled-extensions "[\"plain-dock@lexpaval.com\", \"plain-dock-test@local\"]"
 gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"
 gsettings set org.gnome.desktop.interface enable-hot-corners false
+# Fixed workspaces, so the overview shows its thumbnails as drop targets
+gsettings set org.gnome.mutter dynamic-workspaces false
+gsettings set org.gnome.desktop.wm.preferences num-workspaces 4
 gsettings set org.gnome.desktop.interface color-scheme "$PD_SCHEME"
 timeout 300 gnome-shell --headless --wayland --no-x11 --wayland-display plain-dock-test \
     --virtual-monitor 1920x1080 --virtual-monitor 1920x1080 --force-animations
