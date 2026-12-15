@@ -3,5 +3,6 @@
     "name": "Plain Dock",
     "description": "GNOME's own dash as a dock on the desktop. It slides out of the way when a window covers it; push the pointer against the bottom edge to bring it back. Optionally on every monitor, with notification badges.",
     "settings-schema": "org.gnome.shell.extensions.plain-dock",
-    "shell-version": ["46", "47", "48", "49", "50", "51"]
+    "shell-version": ["46", "47", "48", "49", "50", "51"],
+    "url": "https://github.com/lexpaval/Plain-Dock"
 }
