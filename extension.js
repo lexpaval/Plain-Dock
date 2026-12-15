@@ -158,7 +158,7 @@ class Dock {
         Main.layoutManager.addChrome(this._slot, {trackFullscreen: true});
 
         // At shell shutdown the stage goes before the extension is disabled
-        this._slot.connect('destroy', () => (this._destroyed = true));
+        this._slot.connectObject('destroy', () => (this._destroyed = true), this);
 
         this.dash.showAppsButton.connectObject('notify::checked', button => {
             if (!button.checked)
@@ -187,13 +187,13 @@ class Dock {
 
         this._pressure = new PressureBarrier(
             PRESSURE_THRESHOLD, PRESSURE_TIMEOUT, Shell.ActionMode.NORMAL);
-        this._pressure.connect('trigger', () => {
+        this._pressure.connectObject('trigger', () => {
             if (this._shown || Main.overview.visible)
                 return;
             this.revealed = true;
             this.sync(true);
             this.scheduleHide(PRESSURE_TIMEOUT);
-        });
+        }, this);
 
         // A barrier on an edge another monitor continues below would stop the
         // pointer crossing over
@@ -220,8 +220,11 @@ class Dock {
             this._pressure.removeBarrier(this._barrier);
             this._barrier.destroy();
         }
+        this._pressure.disconnectObject(this);
         this._pressure.destroy();
+        this._pressure = null;
         this._slot.destroy();
+        this._slot = null;
     }
 
     updateSize() {
