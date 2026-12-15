@@ -2,7 +2,11 @@
    tile's padding around the icon. */
 
 .plain-dock-badge {
+  /* GNOME 46 has no accent colour: it skips those lines and keeps the
+     default accent blue */
+  background-color: #3584e4;
   background-color: -st-accent-color;
+  color: #ffffff;
   color: -st-accent-fg-color;
   border-radius: 999px;
   /* GNOME Software's badge: a circle for one digit, a pill for more.
@@ -17,6 +21,7 @@
 }
 
 .plain-dock-badge-dot {
+  background-color: #3584e4;
   background-color: -st-accent-color;
   border-radius: 999px;
   width: 10px;
