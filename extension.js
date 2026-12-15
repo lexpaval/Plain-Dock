@@ -155,6 +155,13 @@ class Dock {
             Main.overview.showApps();
         }, this);
 
+        // Icons come and go also in the overview, where syncs wait: recentre now
+        const resize = () => {
+            if (this._destroyed)
+                return;
+            this._place();
+            ext.queueSync();
+        };
         this.dash.connectObject(
             'notify::hover', () => {
                 if (this.dash.hover)
@@ -162,8 +169,8 @@ class Dock {
                 else
                     this.scheduleHide(HIDE_DELAY);
             },
-            'notify::width', () => ext.queueSync(),
-            'notify::height', () => ext.queueSync(),
+            'notify::width', resize,
+            'notify::height', resize,
             this);
 
         this._pressure = new PressureBarrier(
@@ -238,23 +245,37 @@ class Dock {
         }
     }
 
+    // The dock's place when shown, also while it is hidden. St styles a
+    // widget only while it is mapped, and unstyled icons measure without
+    // their image: a hidden dash is shown for the measurement, before
+    // anything is painted.
+    _place() {
+        const {monitor, dash} = this;
+        const hidden = !dash.visible;
+        if (hidden)
+            dash.show();
+        const [, width] = dash.get_preferred_width(-1);
+        const [, height] = dash.get_preferred_height(width);
+        if (hidden)
+            dash.hide();
+        const left = monitor.x + Math.floor((monitor.width - width) / 2);
+        const top = monitor.y + monitor.height - height;
+        // Only on a change: an unchanged position would still queue a layout
+        if (this._slot.x !== left || this._slot.y !== top)
+            this._slot.set_position(left, top);
+        return [left, top, width, height];
+    }
+
     sync(animate, windows = this.ext.coveringWindows()) {
         if (this._destroyed)
             return;
 
-        // The dock's place when shown, also while it is hidden
-        const {monitor, dash} = this;
-        const [, width] = dash.get_preferred_width(-1);
-        const [, height] = dash.get_preferred_height(width);
-        const left = monitor.x + Math.floor((monitor.width - width) / 2);
-        const bottom = monitor.y + monitor.height;
-        // Only on a change: an unchanged position would still queue a layout
-        if (this._slot.x !== left || this._slot.y !== bottom - height)
-            this._slot.set_position(left, bottom - height);
+        const {dash} = this;
+        const [left, top, width, height] = this._place();
         const covered = windows.some(win => {
             const r = win.get_frame_rect();
             return r.x < left + width && r.x + r.width > left &&
-                r.y < bottom && r.y + r.height > bottom - height;
+                r.y < top + height && r.y + r.height > top;
         });
 
         // In the overview the primary dock leaves its place to the overview's
