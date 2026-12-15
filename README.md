@@ -35,23 +35,28 @@ GNOME Shell 46 to 51.
 ## Try it
 
 ```sh
-glib-compile-schemas schemas
-ln -s "$PWD" ~/.local/share/gnome-shell/extensions/plain-dock@lexpaval.com
+make install
 ```
 
-Log out and in (Wayland only finds new extensions at login), then:
+Log out and in (Wayland only loads extensions at login), then:
 
 ```sh
 gnome-extensions enable plain-dock@lexpaval.com
 ```
 
-After a code change, log out and in again.
+To try a change without logging out, start a GNOME Shell in a window (GNOME 49
+and later, needs mutter-devkit); it shares your settings:
+
+```sh
+make install
+MUTTER_DEBUG_DUMMY_MODE_SPECS=1920x1080 dbus-run-session gnome-shell --devkit
+```
 
 ## Test
 
 ```sh
-test/run.sh                         # light
-PD_SCHEME=prefer-dark test/run.sh   # dark
+make test                          # light
+PD_SCHEME=prefer-dark make test    # dark
 ```
 
 Starts a headless GNOME Shell with its own settings, so the running session is
@@ -60,10 +65,10 @@ pointer, opens the overview, sends notifications and changes the settings, then
 prints PASS/FAIL per step and saves screenshots. Needs zenity, gnome-calculator
 and notify-send.
 
-`test/gallery.sh` takes the pictures in `screenshots/` the same way;
+`make gallery` takes the pictures in `screenshots/` the same way;
 `screenshots/desktop.png` is the store's screenshot.
 
-`test/versions.sh` runs the same test on GNOME 46 to 50, each in a podman
+`make test-versions` runs the same test on GNOME 46 to 50, each in a podman
 container of a distribution that ships it, Ubuntu 24.04 among them.
 
 ## License
