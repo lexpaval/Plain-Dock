@@ -11,7 +11,9 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Dash} from 'resource:///org/gnome/shell/ui/dash.js';
 import {PressureBarrier} from 'resource:///org/gnome/shell/ui/layout.js';
-import {NotificationApplicationPolicy} from 'resource:///org/gnome/shell/ui/messageTray.js';
+// The whole module, not the name: a missing name would fail the import and
+// take the dock down with the badges
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/overview.js';
 
 // The overview's own ratio (overviewControls.js): the same icon size lets its
@@ -41,7 +43,9 @@ const COVERING_TYPES = new Set([
 ]);
 
 // A subclass, since only a Dash can override which running apps it lists,
-// how it builds app icons and what its app menus do
+// how it builds app icons and what its app menus do. Dash internals are
+// touched only for the settings that need them: should GNOME change them,
+// a setting breaks, not the dock.
 const DockDash = GObject.registerClass(
 class DockDash extends Dash {
     _init(dock) {
@@ -49,11 +53,13 @@ class DockDash extends Dash {
         this._badges = new WeakMap();
         super._init();
 
-        const appSystem = this._appSystem;
-        this._appSystem = {
-            get_running: () => appSystem.get_running().filter(app =>
-                !dock.isolate || dock.windowsOf(app).length > 0),
-        };
+        if (dock.isolate) {
+            const appSystem = this._appSystem;
+            this._appSystem = {
+                get_running: () => appSystem.get_running().filter(app =>
+                    dock.windowsOf(app).length > 0),
+            };
+        }
     }
 
     _createAppItem(app) {
@@ -80,7 +86,8 @@ class DockDash extends Dash {
             };
         }
 
-        this.updateBadge(icon);
+        if (dock.ext.badgeStyle)
+            this.updateBadge(icon);
         return item;
     }
 
@@ -469,10 +476,8 @@ export default class PlainDock extends Extension {
 
     // GTK and freedesktop sources both carry the app's id in their policy
     notificationCount(app) {
-        if (!this.badgeStyle)
-            return 0;
         return Main.messageTray.getSources()
-            .filter(source => source.policy instanceof NotificationApplicationPolicy &&
+            .filter(source => source.policy instanceof MessageTray.NotificationApplicationPolicy &&
                 `${source.policy.id}.desktop` === app.get_id())
             .reduce((sum, source) => sum + source.count, 0);
     }
