@@ -144,6 +144,8 @@ class Dock {
         this._shown = null;
         this._hideId = 0;
         this._barrier = null;
+        // The dash's last measured [width, height]: null to measure it again
+        this._size = null;
         this._destroyed = false;
 
         this.dash = new DockDash(this);
@@ -229,6 +231,7 @@ class Dock {
         const workArea = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
         const height = monitor.height - (workArea.y - monitor.y);
         this.dash.setMaxSize(monitor.width, Math.round(height * DASH_MAX_HEIGHT_RATIO));
+        this._size = null;
     }
 
     windowsOf(app) {
@@ -258,16 +261,22 @@ class Dock {
     // The dock's place when shown, also while it is hidden. St styles a
     // widget only while it is mapped, and unstyled icons measure without
     // their image: a hidden dash is shown for the measurement, before
-    // anything is painted.
-    _place() {
+    // anything is painted. That costs a relayout, so a hidden dash keeps its
+    // last size until it is about to appear: GNOME holds back its redisplay
+    // until then anyway.
+    _place(remeasure = false) {
         const {monitor, dash} = this;
-        const hidden = !dash.visible;
-        if (hidden)
-            dash.show();
-        const [, width] = dash.get_preferred_width(-1);
-        const [, height] = dash.get_preferred_height(width);
-        if (hidden)
-            dash.hide();
+        if (dash.visible || remeasure || !this._size) {
+            const hidden = !dash.visible;
+            if (hidden)
+                dash.show();
+            const [, width] = dash.get_preferred_width(-1);
+            const [, height] = dash.get_preferred_height(width);
+            if (hidden)
+                dash.hide();
+            this._size = [width, height];
+        }
+        const [width, height] = this._size;
         const left = monitor.x + Math.floor((monitor.width - width) / 2);
         const top = monitor.y + monitor.height - height;
         // Only on a change: an unchanged position would still queue a layout
@@ -281,19 +290,26 @@ class Dock {
             return;
 
         const {dash} = this;
-        const [left, top, width, height] = this._place();
-        const covered = windows.some(win => {
-            const r = win.get_frame_rect();
-            return r.x < left + width && r.x + r.width > left &&
-                r.y < top + height && r.y + r.height > top;
-        });
-
         // In the overview the primary dock leaves its place to the overview's
         // dash; the others stay, as GNOME has no dash there. A closing
         // overview counts as left already.
-        const show = Main.overview.visibleTarget
-            ? !this.primary
-            : this.revealed || this.dash.hover || this.menuOpen || !covered;
+        const decide = remeasure => {
+            const [left, top, width, height] = this._place(remeasure);
+            const covered = windows.some(win => {
+                const r = win.get_frame_rect();
+                return r.x < left + width && r.x + r.width > left &&
+                    r.y < top + height && r.y + r.height > top;
+            });
+            const shown = Main.overview.visibleTarget
+                ? !this.primary
+                : this.revealed || dash.hover || this.menuOpen || !covered;
+            return [shown, height];
+        };
+        let [show, height] = decide(false);
+        // A hidden dock's size is from before it hid: measured again before it
+        // appears, as its icons may have changed meanwhile
+        if (show && !dash.visible)
+            [show, height] = decide(true);
         if (show === this._shown)
             return;
         this._shown = show;
