@@ -114,6 +114,37 @@ async function run(dir) {
     const pickedHidden = dockPicked([[m.width / 2, m.height - 50], [m.width / 2, m.height / 2]]);
     check('hidden dock: nothing of it can be picked', pickedHidden.length === 0, pickedHidden.join(' '));
 
+    // A hidden dash is shown only to be measured: never while a window moves
+    let toggles = 0;
+    const toggleId = dock().dash.connect('notify::visible', () => toggles++);
+    for (let i = 0; i < 30; i++) {
+        win.move_frame(true, overDock(500)[0] + (i % 2 ? 40 : -40), overDock(500)[1]);
+        await wait(16);
+    }
+    await wait(500);
+    dock().dash.disconnect(toggleId);
+    expectDock('window moving over the hidden dock: still hidden', false);
+    check('window moving over the hidden dock: the dock is not measured again', toggles === 0,
+        `shown and hidden ${toggles} times`);
+
+    // Its size is kept while hidden: a pinned app removed meanwhile must
+    // still leave it centred at its new width when it comes back
+    const favorites = global.settings.get_strv('favorite-apps');
+    const wideX = dock()._slot.x;
+    global.settings.set_strv('favorite-apps', favorites.slice(0, -1));
+    await wait(1000);
+    win.move_frame(true, 100, 100);
+    await wait(1000);
+    check('pinned app removed while hidden: back centred and narrower',
+        dock()._shown && centred(dock()) && dock()._slot.x > wideX,
+        `x=${wideX}->${dock()._slot.x} width=${dock()._slot.width}`);
+    global.settings.set_strv('favorite-apps', favorites);
+    await wait(1000);
+    check('pinned app back: centred and wider again', centred(dock()) && dock()._slot.x === wideX,
+        `x=${dock()._slot.x}`);
+    win.move_frame(true, ...overDock(500));
+    await wait(1000);
+
     win.move_frame(true, 20, m.height - 300);
     await wait(1000);
     expectDock('window low but beside the dock: shown', true);
