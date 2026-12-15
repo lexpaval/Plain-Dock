@@ -31,6 +31,7 @@ const wait = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT
 
 const ext = () => Main.extensionManager.lookup(UUID).stateObj;
 const dock = () => ext()._docks[0];
+const centred = d => d._slot.x === d.monitor.x + Math.floor((d.monitor.width - d._slot.width) / 2);
 
 // Drag and drop picks with PickMode.ALL: no dock actor may be its target
 function dockPicked(points) {
@@ -79,8 +80,14 @@ async function run(dir) {
     if (Main.layoutManager._startingUp)
         await new Promise(resolve => Main.layoutManager.connect('startup-complete', resolve));
     await wait(1500);
+    // The startup animation leaves the overview open: the first close after
+    // login is where the dock used to jump to the centre
     Main.overview.hide();
-    await wait(1500);
+    await wait(50);
+    const firstX = dock()._slot.x;
+    await wait(1450);
+    check('first overview close after login: the dock appears where it stays, centred',
+        firstX === dock()._slot.x && centred(dock()), `x=${firstX}->${dock()._slot.x}`);
 
     const m = Main.layoutManager.primaryMonitor;
     const overDock = width => [(m.width - width) / 2, m.height - 300];
@@ -179,6 +186,21 @@ async function run(dir) {
     calc.delete(global.get_current_time());
     await wait(1000);
     expectDock('covering window closed: shown', true);
+
+    win.move_frame(true, ...overDock(500));
+    await wait(1000);
+    const extra = await launch(['zenity', '--info', '--text', 'started while the dock is hidden']);
+    await wait(2000);
+    extra.move_frame(true, 100, 100);
+    win.move_frame(true, 700, 300);
+    await wait(50);
+    const backX = dock()._slot.x;
+    await wait(1000);
+    check('app started while hidden: the dock comes back where it stays, centred',
+        dock()._shown && backX === dock()._slot.x && centred(dock()),
+        `x=${backX}->${dock()._slot.x} width=${dock()._slot.width}`);
+    extra.delete(global.get_current_time());
+    await wait(1000);
 
     win.move_frame(true, ...overDock(500));
     await wait(1000);
