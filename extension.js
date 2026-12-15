@@ -114,6 +114,9 @@ class DockDash extends Dash {
             badge = this._dock.ext.badgeStyle === 'dot'
                 ? new St.Widget({style_class: 'plain-dock-badge-dot', ...params})
                 : new St.Label({style_class: 'plain-dock-badge', ...params});
+            // Digits centred in the badge's 18 px height
+            if (badge instanceof St.Label)
+                badge.clutter_text.y_align = Clutter.ActorAlign.CENTER;
             icon._iconContainer.add_child(badge);
             this._badges.set(icon, badge);
         }

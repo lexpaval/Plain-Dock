@@ -5,9 +5,12 @@
   background-color: -st-accent-color;
   color: -st-accent-fg-color;
   border-radius: 999px;
-  min-width: 1.5em;
-  padding: 0.1em 0.4em;
-  margin: 16px 6px 0 0;
+  /* GNOME Software's badge: a circle for one digit, a pill for more.
+     St adds the padding to min-width, so 10 + 2 * 4 = 18 = min-height */
+  min-width: 10px;
+  min-height: 18px;
+  padding: 0 4px;
+  margin: 16px 10px 0 0;
   font-size: 9pt;
   font-weight: bold;
   text-align: center;

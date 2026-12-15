@@ -312,6 +312,23 @@ async function run(dir) {
     check('two notifications: badge shows 2', badgeOf(dock(), CALC) === '2',
         `badge=${badgeOf(dock(), CALC)}`);
     await shot('08-badge-number');
+    // A circle for one digit, a pill for more
+    const badge = dock().dash._badges.get(dock().dash.icons()
+        .find(i => i.app.get_id() === CALC));
+    const sizes = [];
+    for (const text of ['2', '12', '99+']) {
+        badge.text = text;
+        await wait(200);
+        sizes.push([badge.width, badge.height]);
+    }
+    const [[w1, h1], [w2, h2], [w3, h3]] = sizes;
+    check('one digit: a circle', w1 === h1, `${w1}x${h1}`);
+    check('two digits and 99+: pills, same height', w2 > h2 && w3 > w2 &&
+        h2 === h1 && h3 === h1, `${w2}x${h2} ${w3}x${h3}`);
+    badge.text = '12';
+    await wait(300);
+    await shot('08b-badge-two-digits');
+    badge.text = '2';
     settings.set_string('badge-style', 'dot');
     await wait(1000);
     check('dot style: badge is a dot', badgeOf(dock(), CALC) === 'dot',
