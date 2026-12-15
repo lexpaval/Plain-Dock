@@ -1,6 +1,8 @@
-# Plain Dock
-
-GNOME's own dash, shown as a dock on the desktop.
+<div align="center">
+  <img src="icon.png" width="128" height="128" alt="">
+  <h1>Plain Dock</h1>
+  <p>GNOME's own dash, shown as a dock on the desktop.</p>
+</div>
 
 - It is the same dash as in the overview: pinned apps, running apps, menus,
   drag and drop and Show Apps all behave as they do there.
@@ -48,16 +50,6 @@ not touched, with two monitors. The driver in `test/` moves windows, pushes the
 pointer, opens the overview, sends notifications and changes the settings, then
 prints PASS/FAIL per step and saves screenshots. Needs zenity, gnome-calculator
 and notify-send.
-
-## Publish
-
-```sh
-gnome-extensions pack --force
-```
-
-Upload `plain-dock@lexpaval.com.shell-extension.zip` at
-<https://extensions.gnome.org/upload/>. The zip holds `extension.js`,
-`prefs.js`, `stylesheet.css`, `metadata.json` and the settings schema.
 
 ## License
 
