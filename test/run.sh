@@ -29,11 +29,16 @@ gsettings set org.gnome.shell disable-user-extensions false
 gsettings set org.gnome.shell enabled-extensions "[\"plain-dock@lexpaval.com\", \"plain-dock-test@local\"]"
 gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"
 gsettings set org.gnome.desktop.interface enable-hot-corners false
+# The same pinned apps on every GNOME version: Calculator must be one
+gsettings set org.gnome.shell favorite-apps "[\"org.gnome.Calculator.desktop\", \"org.gnome.Settings.desktop\"]"
 # Fixed workspaces, so the overview shows its thumbnails as drop targets
 gsettings set org.gnome.mutter dynamic-workspaces false
 gsettings set org.gnome.desktop.wm.preferences num-workspaces 4
 gsettings set org.gnome.desktop.interface color-scheme "$PD_SCHEME"
-timeout 300 gnome-shell --headless --wayland --no-x11 --wayland-display plain-dock-test \
+# The settings window is D-Bus activated: before GNOME 49 it is not told the display
+gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+    --method org.freedesktop.DBus.UpdateActivationEnvironment "{\"WAYLAND_DISPLAY\": \"plain-dock-test\"}" > /dev/null
+timeout -k 10 300 gnome-shell --headless --wayland --no-x11 --wayland-display plain-dock-test \
     --virtual-monitor 1920x1080 --virtual-monitor 1920x1080 --force-animations
 ' > "$out/shell.log" 2>&1 || true
 

@@ -6,10 +6,14 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {PACKAGE_VERSION} from 'resource:///org/gnome/shell/misc/config.js';
+
+const SHELL = parseInt(PACKAGE_VERSION);
 
 Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
 
@@ -115,7 +119,8 @@ async function run(dir) {
     expectDock('window low but beside the dock: shown', true);
 
     // Pointer: push against the bottom edge.
-    const seat = global.stage.context.get_backend().get_default_seat();
+    // GNOME 46 has no stage context yet
+    const seat = (global.stage.context?.get_backend() ?? Clutter.get_default_backend()).get_default_seat();
     const ptr = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     const moveTo = async (x, y) => {
         for (let i = 0; i < 40; i++) {
@@ -163,10 +168,12 @@ async function run(dir) {
     await wait(1000);
     expectDock('window moved away: shown', true);
 
-    win.maximize();
+    // GNOME 48 and older take which directions to maximize
+    const both = SHELL < 49 ? [Meta.MaximizeFlags.BOTH] : [];
+    win.maximize(...both);
     await wait(1200);
     expectDock('window maximized: hidden', false);
-    win.unmaximize();
+    win.unmaximize(...both);
     await wait(1200);
     win.move_frame(true, 100, 100);
     await wait(1000);
@@ -247,7 +254,9 @@ async function run(dir) {
         a.constructor.name === 'WindowPreview' && a.metaWindow === win);
     const thumb = find(Main.layoutManager.overviewGroup, a =>
         a.constructor.name === 'WorkspaceThumbnail' && a.metaWorkspace?.index() === 1);
-    if (preview && thumb) {
+    // GNOME 48 and older drop a virtual pointer's drag (dnd.js: event is
+    // null), with or without Plain Dock: the picks above cover those
+    if (SHELL >= 49) {
         await moveTo(...center(preview));
         ptr.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.PRESSED);
         await wait(100);
@@ -255,12 +264,12 @@ async function run(dir) {
         await wait(300);
         ptr.notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, Clutter.ButtonState.RELEASED);
         await wait(1000);
+        check('overview: a window dragged onto another workspace moves there',
+            win.get_workspace().index() === 1,
+            `preview=${!!preview} thumbnail=${!!thumb} workspace=${win.get_workspace().index()}`);
+        win.change_workspace_by_index(0, false);
+        await wait(500);
     }
-    check('overview: a window dragged onto another workspace moves there',
-        win.get_workspace().index() === 1,
-        `preview=${!!preview} thumbnail=${!!thumb} workspace=${win.get_workspace().index()}`);
-    win.change_workspace_by_index(0, false);
-    await wait(500);
     const overviewDash = extents(Main.overview.dash._background);
     check('overview dash where the dock was', dockDash === overviewDash,
         `dock ${dockDash}, overview ${overviewDash}`);
@@ -354,8 +363,8 @@ async function run(dir) {
     const shownList = () => docks().map(d => d._shown).join(',');
     check('all monitors: one dock each', docks().length === 2 && shownList() === 'true,true',
         `docks=${docks().length} shown=${shownList()}`);
-    check('second dock sits on the second monitor',
-        extents(docks()[1].dash._background).startsWith(`${second.x + 625},968`),
+    check('second dock sits centred on the second monitor',
+        docks()[1].monitor.index === second.index && centred(docks()[1]),
         extents(docks()[1].dash._background));
     win.move_frame(true, second.x + (second.width - 500) / 2, second.height - 300);
     await wait(1200);
