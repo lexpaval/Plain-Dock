@@ -1,0 +1,6 @@
+{
+    "uuid": "plain-dock-gallery@local",
+    "name": "Plain Dock gallery driver",
+    "description": "Stages Plain Dock's screenshots in a headless session. Not for installing.",
+    "shell-version": ["46", "47", "48", "49", "50", "51"]
+}

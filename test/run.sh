@@ -11,13 +11,15 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$(mktemp -d)}
+# The extension that drives the session: the test, or test/gallery.sh's
+export PD_DRIVER=${PD_DRIVER:-plain-dock-test@local}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 glib-compile-schemas "$repo/schemas"
 mkdir -p "$out" "$work/data/gnome-shell/extensions" "$work/config" "$work/cache"
 ln -s "$repo" "$work/data/gnome-shell/extensions/plain-dock@lexpaval.com"
-ln -s "$repo/test/plain-dock-test@local" "$work/data/gnome-shell/extensions/plain-dock-test@local"
+ln -s "$repo/test/$PD_DRIVER" "$work/data/gnome-shell/extensions/$PD_DRIVER"
 rm -f "$out"/*.png "$out/result.txt"
 
 export XDG_DATA_HOME=$work/data XDG_CONFIG_HOME=$work/config XDG_CACHE_HOME=$work/cache
@@ -26,7 +28,7 @@ unset WAYLAND_DISPLAY DISPLAY
 
 dbus-run-session -- bash -c '
 gsettings set org.gnome.shell disable-user-extensions false
-gsettings set org.gnome.shell enabled-extensions "[\"plain-dock@lexpaval.com\", \"plain-dock-test@local\"]"
+gsettings set org.gnome.shell enabled-extensions "[\"plain-dock@lexpaval.com\", \"$PD_DRIVER\"]"
 gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"
 gsettings set org.gnome.desktop.interface enable-hot-corners false
 # The same pinned apps on every GNOME version: Calculator must be one
