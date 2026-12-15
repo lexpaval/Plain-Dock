@@ -51,6 +51,9 @@ pointer, opens the overview, sends notifications and changes the settings, then
 prints PASS/FAIL per step and saves screenshots. Needs zenity, gnome-calculator
 and notify-send.
 
+`test/versions.sh` runs the same test on GNOME 46 to 50, each in a podman
+container of a distribution that ships it, Ubuntu 24.04 among them.
+
 ## License
 
 GPL-2.0-or-later, as GNOME Shell.
