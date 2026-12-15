@@ -14,14 +14,14 @@
 
 Settings:
 
-- Show on all monitors. Each dock hides on its own; in the overview only the
-  primary monitor has a dash, as in GNOME.
+- Show on all monitors. Each dock hides on its own; in the overview the other
+  monitors keep their dock, next to the overview's own dash.
 - Only apps on the same monitor: each dock shows pinned apps and the apps with
   windows on its monitor; clicking an app goes to its window there.
 - Notification badges, as a number or a dot: how many notifications the app
   has in GNOME's notification list.
 
-GNOME Shell 51.
+GNOME Shell 46 to 51.
 
 ## Try it
 
