@@ -93,6 +93,10 @@ class DockDash extends Dash {
             };
         }
 
+        // On the icon itself: older GNOME passes no scroll on to the dash
+        if (dock.ext.cycleOnScroll)
+            icon.connectObject('scroll-event', (_icon, event) => dock.scroll(app, event), this);
+
         if (dock.ext.badgeStyle)
             this.updateBadge(icon);
         return item;
@@ -149,6 +153,7 @@ class Dock {
         this.menuOpen = false;
         this._shown = null;
         this._hideId = 0;
+        this._scrolledAt = 0;
         this._barrier = null;
         // The dash's last measured [width, height]: null to measure it again
         this._size = null;
@@ -190,12 +195,6 @@ class Dock {
             'notify::width', resize,
             'notify::height', resize,
             this);
-
-        // Scrolls on the icons reach the dash, the nearest reactive parent
-        if (ext.cycleOnScroll) {
-            this._scrolledAt = 0;
-            this.dash.connectObject('scroll-event', (_dash, event) => this._scroll(event), this);
-        }
 
         this._pressure = new PressureBarrier(
             PRESSURE_THRESHOLD, PRESSURE_TIMEOUT, Shell.ActionMode.NORMAL);
@@ -274,23 +273,18 @@ class Dock {
         }
     }
 
-    _scroll(event) {
-        // The icon under the pointer: events have no source actor on newer GNOME
-        const icon = this.dash.icons().find(i => i.hover);
-        if (!icon)
-            return Clutter.EVENT_PROPAGATE;
-
-        // Touchpads send smooth scrolls along with whole steps made of them:
+    scroll(app, event) {
+        // Wheels and touchpads send smooth scrolls along with whole steps:
         // the steps alone, as GNOME's workspace scrolling does
         const {UP, LEFT, SMOOTH} = Clutter.ScrollDirection;
         const direction = event.get_scroll_direction();
         if (direction === SMOOTH)
-            return Clutter.EVENT_STOP;
+            return Clutter.EVENT_PROPAGATE;
         const step = direction === UP || direction === LEFT ? -1 : 1;
         const now = GLib.get_monotonic_time() / 1000;
         if (now - this._scrolledAt >= SCROLL_INTERVAL) {
             this._scrolledAt = now;
-            this._cycle(icon.app, step);
+            this._cycle(app, step);
         }
         return Clutter.EVENT_STOP;
     }
