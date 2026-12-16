@@ -65,7 +65,8 @@ async function run(dir) {
     ]);
     await wait(1500);
 
-    // The desktop: two windows clear of the dock, two notifications on Calculator
+    // The desktop: two windows clear of the dock, two notifications on Software,
+    // which sends them for updates even with no window open
     const m = Main.layoutManager.primaryMonitor;
     const place = (win, x, y, width, height) => {
         win.unmaximize(...MAXIMIZED);
@@ -78,9 +79,9 @@ async function run(dir) {
     await wait(2500);
     calc.move_frame(true, m.x + 1320, m.y + 190);
     Main.messageTray.bannerBlocked = true;
-    for (const text of ['Result copied', 'History saved']) {
-        Gio.Subprocess.new(['notify-send', '--wait', '-h', 'string:desktop-entry:org.gnome.Calculator',
-            'Calculator', text], Gio.SubprocessFlags.NONE);
+    for (const text of ['Updates are ready to install', 'Firefox was updated']) {
+        Gio.Subprocess.new(['notify-send', '--wait', '-h', 'string:desktop-entry:org.gnome.Software',
+            'Software', text], Gio.SubprocessFlags.NONE);
     }
     await wait(2000);
     await shot(DARK ? 'desktop-dark' : 'desktop', (s, stream) =>
