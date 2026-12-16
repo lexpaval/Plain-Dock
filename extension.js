@@ -32,6 +32,9 @@ const PRESSURE_TIMEOUT = 1000;
 // does not slide it away
 const HIDE_DELAY = 500;
 
+// One window per scroll step: a touchpad sends a stream of small ones
+const SCROLL_INTERVAL = 250;
+
 // Tooltips, notifications and drag icons are left out: too short-lived to
 // slide the dock away for
 const COVERING_TYPES = new Set([
@@ -72,20 +75,20 @@ class DockDash extends Dash {
         const dock = this._dock;
 
         if (dock.isolate) {
-            // Running dot and click go by this monitor's windows only
+            // Running dot goes by this monitor's windows only
             icon._updateRunningStyle = () => {
                 icon._dot.visible = dock.windowsOf(app).length > 0;
             };
             icon._updateRunningStyle();
+        }
 
+        // Middle and Ctrl clicks stay GNOME's: they open a new window
+        if (dock.isolate || dock.minimizeOnClick) {
             const activate = icon.activate.bind(icon);
             icon.activate = button => {
-                const [win] = dock.windowsOf(app);
                 const event = Clutter.get_current_event();
                 const ctrl = event && (event.get_state() & Clutter.ModifierType.CONTROL_MASK);
-                if (win && !ctrl && button !== Clutter.BUTTON_MIDDLE)
-                    Main.activateWindow(win);
-                else
+                if (button === Clutter.BUTTON_MIDDLE || ctrl || !dock.click(app))
                     activate(button);
             };
         }
@@ -143,6 +146,7 @@ class Dock {
         this.monitor = monitor;
         this.primary = monitor.index === Main.layoutManager.primaryIndex;
         this.isolate = ext.isolate;
+        this.minimizeOnClick = ext.minimizeOnClick;
         this.revealed = false;
         this.menuOpen = false;
         this._shown = null;
@@ -188,6 +192,12 @@ class Dock {
             'notify::width', resize,
             'notify::height', resize,
             this);
+
+        // Scrolls on the icons reach the dash, the nearest reactive parent
+        if (ext.cycleOnScroll) {
+            this._scrolledAt = 0;
+            this.dash.connectObject('scroll-event', (_dash, event) => this._scroll(event), this);
+        }
 
         this._pressure = new PressureBarrier(
             PRESSURE_THRESHOLD, PRESSURE_TIMEOUT, Shell.ActionMode.NORMAL);
@@ -264,6 +274,65 @@ class Dock {
             uiGroup.add_child(slot);
             uiGroup.set_child_below_sibling(slot, global.top_window_group);
         }
+    }
+
+    _scroll(event) {
+        // The icon under the pointer: events have no source actor on newer GNOME
+        const icon = this.dash.icons().find(i => i.hover);
+        if (!icon)
+            return Clutter.EVENT_PROPAGATE;
+
+        // Touchpads send smooth scrolls along with whole steps made of them:
+        // the steps alone, as GNOME's workspace scrolling does
+        const {UP, LEFT, SMOOTH} = Clutter.ScrollDirection;
+        const direction = event.get_scroll_direction();
+        if (direction === SMOOTH)
+            return Clutter.EVENT_STOP;
+        const step = direction === UP || direction === LEFT ? -1 : 1;
+        const now = GLib.get_monotonic_time() / 1000;
+        if (now - this._scrolledAt >= SCROLL_INTERVAL) {
+            this._scrolledAt = now;
+            this._cycle(icon.app, step);
+        }
+        return Clutter.EVENT_STOP;
+    }
+
+    // The app's windows on this workspace, and on this monitor when
+    // isolated, the last used first
+    _windowsHere(app) {
+        const workspace = global.workspace_manager.get_active_workspace();
+        return (this.isolate ? this.windowsOf(app) : app.get_windows())
+            .filter(win => !win.skip_taskbar && win.located_on_workspace(workspace));
+    }
+
+    // A plain click on an app: minimizes it if it has focus, goes to its last
+    // used window on this monitor when isolated, else GNOME's. Returns
+    // whether it acted.
+    click(app) {
+        if (this.minimizeOnClick) {
+            const windows = this._windowsHere(app);
+            if (windows.includes(global.display.focus_window)) {
+                windows.forEach(win => win.minimize());
+                return true;
+            }
+        }
+        const [win] = this.isolate ? this.windowsOf(app) : [];
+        if (win)
+            Main.activateWindow(win);
+        return !!win;
+    }
+
+    // To the app's next or previous window, in the order they opened so that
+    // it goes round all of them; to its last used one if it has no focus
+    _cycle(app, step) {
+        const windows = this._windowsHere(app);
+        if (!windows.length)
+            return;
+        const lastUsed = windows[0];
+        windows.sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
+        const focused = windows.indexOf(global.display.focus_window);
+        Main.activateWindow(focused < 0
+            ? lastUsed : windows[(focused + step + windows.length) % windows.length]);
     }
 
     windowsOf(app) {
@@ -462,6 +531,8 @@ export default class PlainDock extends Extension {
         const settings = this._settings;
         const allMonitors = settings.get_boolean('all-monitors');
         this.isolate = allMonitors && settings.get_boolean('isolate-monitors');
+        this.minimizeOnClick = settings.get_boolean('minimize-on-click');
+        this.cycleOnScroll = settings.get_boolean('cycle-on-scroll');
         this.badgeStyle = settings.get_boolean('notification-badges')
             ? settings.get_string('badge-style') : null;
 

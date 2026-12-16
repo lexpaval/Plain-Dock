@@ -23,6 +23,8 @@ Settings:
   monitors keep their dock, next to the overview's own dash.
 - Only apps on the same monitor: each dock shows pinned apps and the apps with
   windows on its monitor; clicking an app goes to its window there.
+- Minimize on click: clicking the focused app minimizes its windows.
+- Cycle windows on scroll: scrolling over an app goes through its windows.
 - Notification badges, as a number or a dot: how many notifications the app
   has in GNOME's notification list.
 

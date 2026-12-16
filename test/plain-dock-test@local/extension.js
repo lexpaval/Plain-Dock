@@ -462,6 +462,68 @@ async function run(dir) {
     await wait(1500);
     check('window moved to the primary: its app follows',
         apps(docks()[0]).includes(zenity) && !apps(docks()[1]).includes(zenity), where());
+
+    // Minimize on click and cycle on scroll, here with each monitor's own apps
+    const calcIcon = () => docks()[0].dash.icons().find(i => i.app.get_id() === CALC);
+    const focus = () => global.display.focus_window;
+    const title = w => w?.get_title() ?? 'none';
+    const scrollOverCalc = async direction => {
+        const r = calcIcon().get_transformed_extents();
+        await moveTo(r.origin.x + r.size.width / 2, r.origin.y + r.size.height / 2);
+        await wait(300);
+        ptr.notify_discrete_scroll(GLib.get_monotonic_time(), direction, Clutter.ScrollSource.WHEEL);
+        await wait(800);
+    };
+    Main.activateWindow(calc2);
+    await wait(500);
+    calcIcon().activate(Clutter.BUTTON_PRIMARY);
+    await wait(800);
+    check('minimize on click off: a click on the focused app keeps its window',
+        !calc2.minimized && focus() === calc2, `minimized=${calc2.minimized} focus=${title(focus())}`);
+    settings.set_boolean('minimize-on-click', true);
+    await wait(1500);
+    calcIcon().activate(Clutter.BUTTON_PRIMARY);
+    await wait(800);
+    check('minimize on click: a click on the focused app minimizes it', calc2.minimized);
+    calcIcon().activate(Clutter.BUTTON_PRIMARY);
+    await wait(800);
+    check('minimize on click: a click on the minimized app brings it back',
+        !calc2.minimized && focus() === calc2, `minimized=${calc2.minimized} focus=${title(focus())}`);
+    settings.set_boolean('minimize-on-click', false);
+    await wait(1500);
+
+    const calcApp = calcIcon().app;
+    if (calcApp.can_open_new_window()) {
+        const created = new Promise(resolve => {
+            const id = global.display.connect('window-created', (_display, w) => {
+                global.display.disconnect(id);
+                resolve(w);
+            });
+        });
+        calcApp.open_new_window(-1);
+        const calc3 = await created;
+        await wait(2500);
+        calc3.move_frame(true, 1200, 100);
+        Main.activateWindow(calc2);
+        await wait(800);
+        await scrollOverCalc(Clutter.ScrollDirection.DOWN);
+        check('cycle on scroll off: a scroll over the app changes nothing', focus() === calc2,
+            `focus=${title(focus())}`);
+        settings.set_boolean('cycle-on-scroll', true);
+        await wait(1500);
+        await scrollOverCalc(Clutter.ScrollDirection.DOWN);
+        check('cycle on scroll: a scroll over the app goes to its next window', focus() === calc3,
+            `focus=${title(focus())}`);
+        await scrollOverCalc(Clutter.ScrollDirection.UP);
+        check('cycle on scroll: a scroll back goes to the previous one', focus() === calc2,
+            `focus=${title(focus())}`);
+        settings.set_boolean('cycle-on-scroll', false);
+        await moveTo(m.width / 2, m.height / 2);
+        calc3.delete(global.get_current_time());
+        await wait(1500);
+    } else {
+        check('cycle on scroll: Calculator opens a second window', false);
+    }
     calc2.delete(global.get_current_time());
     await wait(1000);
 

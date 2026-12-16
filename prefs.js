@@ -12,7 +12,7 @@ export default class PlainDockPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
         window._settings = settings;
-        window.set_default_size(560, 460);
+        window.set_default_size(560, 640);
 
         const page = new Adw.PreferencesPage();
         window.add(page);
@@ -31,6 +31,23 @@ export default class PlainDockPreferences extends ExtensionPreferences {
         settings.bind('isolate-monitors', isolate, 'active', Gio.SettingsBindFlags.DEFAULT);
         settings.bind('all-monitors', isolate, 'sensitive', Gio.SettingsBindFlags.GET);
         monitors.add(isolate);
+
+        const apps = new Adw.PreferencesGroup({title: 'Apps'});
+        page.add(apps);
+
+        const minimize = new Adw.SwitchRow({
+            title: 'Minimize on Click',
+            subtitle: 'Clicking the focused app minimizes its windows',
+        });
+        settings.bind('minimize-on-click', minimize, 'active', Gio.SettingsBindFlags.DEFAULT);
+        apps.add(minimize);
+
+        const cycle = new Adw.SwitchRow({
+            title: 'Cycle Windows on Scroll',
+            subtitle: 'Scrolling over an app goes through its windows',
+        });
+        settings.bind('cycle-on-scroll', cycle, 'active', Gio.SettingsBindFlags.DEFAULT);
+        apps.add(cycle);
 
         const notifications = new Adw.PreferencesGroup({title: 'Notifications'});
         page.add(notifications);
