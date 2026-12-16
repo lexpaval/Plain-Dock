@@ -35,7 +35,10 @@ const wait = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT
 
 const ext = () => Main.extensionManager.lookup(UUID).stateObj;
 const dock = () => ext()._docks[0];
-const centred = d => d._slot.x === d.monitor.x + Math.floor((d.monitor.width - d._slot.width) / 2);
+// Where the dock is laid out: a constraint places it, not its x and y
+const slotX = d => d._slot.get_allocation_box().x1;
+const slotY = d => d._slot.get_allocation_box().y1;
+const centred = d => slotX(d) === d.monitor.x + Math.floor((d.monitor.width - d._slot.width) / 2);
 
 // Drag and drop picks with PickMode.ALL: no dock actor may be its target
 function dockPicked(points) {
@@ -88,10 +91,10 @@ async function run(dir) {
     // login is where the dock used to jump to the centre
     Main.overview.hide();
     await wait(50);
-    const firstX = dock()._slot.x;
+    const firstX = slotX(dock());
     await wait(1450);
     check('first overview close after login: the dock appears where it stays, centred',
-        firstX === dock()._slot.x && centred(dock()), `x=${firstX}->${dock()._slot.x}`);
+        firstX === slotX(dock()) && centred(dock()), `x=${firstX}->${slotX(dock())}`);
 
     const m = Main.layoutManager.primaryMonitor;
     const overDock = width => [(m.width - width) / 2, m.height - 300];
@@ -130,18 +133,21 @@ async function run(dir) {
     // Its size is kept while hidden: a pinned app removed meanwhile must
     // still leave it centred at its new width when it comes back
     const favorites = global.settings.get_strv('favorite-apps');
-    const wideX = dock()._slot.x;
+    // Its kept size: while hidden, the slot is 0x0
+    const [wideWidth] = dock()._size;
+    const wideX = d => d.monitor.x + Math.floor((d.monitor.width - wideWidth) / 2);
     global.settings.set_strv('favorite-apps', favorites.slice(0, -1));
     await wait(1000);
     win.move_frame(true, 100, 100);
     await wait(1000);
     check('pinned app removed while hidden: back centred and narrower',
-        dock()._shown && centred(dock()) && dock()._slot.x > wideX,
-        `x=${wideX}->${dock()._slot.x} width=${dock()._slot.width}`);
+        dock()._shown && centred(dock()) && dock()._slot.width < wideWidth,
+        `width=${wideWidth}->${dock()._slot.width} x=${slotX(dock())}`);
     global.settings.set_strv('favorite-apps', favorites);
     await wait(1000);
-    check('pinned app back: centred and wider again', centred(dock()) && dock()._slot.x === wideX,
-        `x=${dock()._slot.x}`);
+    check('pinned app back: centred and wider again',
+        centred(dock()) && slotX(dock()) === wideX(dock()) && dock()._slot.width === wideWidth,
+        `x=${slotX(dock())} width=${dock()._slot.width}`);
     win.move_frame(true, ...overDock(500));
     await wait(1000);
 
@@ -232,11 +238,11 @@ async function run(dir) {
     extra.move_frame(true, 100, 100);
     win.move_frame(true, 700, 300);
     await wait(50);
-    const backX = dock()._slot.x;
+    const backX = slotX(dock());
     await wait(1000);
     check('app started while hidden: the dock comes back where it stays, centred',
-        dock()._shown && backX === dock()._slot.x && centred(dock()),
-        `x=${backX}->${dock()._slot.x} width=${dock()._slot.width}`);
+        dock()._shown && backX === slotX(dock()) && centred(dock()),
+        `x=${backX}->${slotX(dock())} width=${dock()._slot.width}`);
     extra.delete(global.get_current_time());
     await wait(1000);
 
@@ -423,8 +429,8 @@ async function run(dir) {
     const previewBottom = secondDisplay
         ? secondDisplay._workspacesView.get_transformed_extents().get_bottom_left().y : NaN;
     check('overview open: the second monitor\'s previews end above its dock',
-        previewBottom <= docks()[1]._slot.y,
-        `previews end ${previewBottom}, dock at ${docks()[1]._slot.y}`);
+        previewBottom <= slotY(docks()[1]),
+        `previews end ${previewBottom}, dock at ${slotY(docks()[1])}`);
     await shot('10b-overview-two-monitors');
     const secondDock = [second.x + second.width / 2, second.y + second.height - 50];
     const pickedOverview = dockPicked([...overviewPoints, [second.x + second.width / 2, second.height / 2]]);

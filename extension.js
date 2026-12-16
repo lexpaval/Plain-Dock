@@ -49,6 +49,22 @@ const COVERING_TYPES = new Set([
     Meta.WindowType.COMBO,
 ]);
 
+// Keeps an actor at the bottom centre of a monitor at whatever size it gets,
+// in the same layout pass, as GNOME's MonitorConstraint keeps one on a monitor
+const BottomCentre = GObject.registerClass(
+class BottomCentre extends Clutter.Constraint {
+    _init(monitor) {
+        super._init();
+        this._monitor = monitor;
+    }
+
+    vfunc_update_allocation(_actor, box) {
+        const {x, y, width, height} = this._monitor;
+        const [w, h] = box.get_size();
+        box.set_origin(x + Math.floor((width - w) / 2), y + height - h);
+    }
+});
+
 // A subclass, since only a Dash can override which running apps it lists,
 // how it builds app icons and what its app menus do. Dash internals are
 // touched only for the settings that need them: should GNOME change them,
@@ -166,6 +182,7 @@ class Dock {
         // Sized to the dash, it is 0x0 while the dash is hidden: drag and drop
         // picks every actor, reactive or not, and must not find the dock.
         this._slot = new St.Bin({child: this.dash, clip_to_allocation: true});
+        this._slot.add_constraint(new BottomCentre(monitor));
         Main.layoutManager.addChrome(this._slot, {trackFullscreen: true});
 
         // At shell shutdown the stage goes before the extension is disabled
@@ -178,13 +195,8 @@ class Dock {
             Main.overview.showApps();
         }, this);
 
-        // Icons come and go also in the overview, where syncs wait: recentre now
-        const resize = () => {
-            if (this._destroyed)
-                return;
-            this._place();
-            ext.queueSync();
-        };
+        // A resized dock may now be covered, or no longer
+        const resize = () => !this._destroyed && ext.queueSync();
         this.dash.connectObject(
             'notify::hover', () => {
                 if (this.dash.hover)
@@ -360,13 +372,13 @@ class Dock {
         }
     }
 
-    // The dock's place when shown, also while it is hidden. St styles a
-    // widget only while it is mapped, and unstyled icons measure without
-    // their image: a hidden dash is shown for the measurement, before
-    // anything is painted. That costs a relayout, so a hidden dash keeps its
-    // last size until it is about to appear: GNOME holds back its redisplay
-    // until then anyway.
-    _place(remeasure = false) {
+    // Where the dock is when shown, also while it is hidden: BottomCentre puts
+    // it there. St styles a widget only while it is mapped, and unstyled
+    // icons measure without their image: a hidden dash is shown for the
+    // measurement, before anything is painted. That costs a relayout, so a
+    // hidden dash keeps its last size until it is about to appear: GNOME
+    // holds back its redisplay until then anyway.
+    _rect(remeasure = false) {
         const {monitor, dash} = this;
         if (dash.visible || remeasure || !this._size) {
             const hidden = !dash.visible;
@@ -381,9 +393,6 @@ class Dock {
         const [width, height] = this._size;
         const left = monitor.x + Math.floor((monitor.width - width) / 2);
         const top = monitor.y + monitor.height - height;
-        // Only on a change: an unchanged position would still queue a layout
-        if (this._slot.x !== left || this._slot.y !== top)
-            this._slot.set_position(left, top);
         return [left, top, width, height];
     }
 
@@ -399,7 +408,7 @@ class Dock {
         // closes, as the dash lines up with it only once the overview is open.
         // The others stay throughout, as GNOME has no dash there.
         const decide = remeasure => {
-            const [left, top, width, height] = this._place(remeasure);
+            const [left, top, width, height] = this._rect(remeasure);
             const covered = windows.some(win => {
                 const r = win.get_frame_rect();
                 return r.x < left + width && r.x + r.width > left &&
