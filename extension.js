@@ -60,7 +60,7 @@ class DockDash extends Dash {
         this._badges = new WeakMap();
         super._init();
 
-        if (dock.isolate) {
+        if (dock.ext.isolate) {
             const appSystem = this._appSystem;
             this._appSystem = {
                 get_running: () => appSystem.get_running().filter(app =>
@@ -74,7 +74,7 @@ class DockDash extends Dash {
         const icon = item.child;
         const dock = this._dock;
 
-        if (dock.isolate) {
+        if (dock.ext.isolate) {
             // Running dot goes by this monitor's windows only
             icon._updateRunningStyle = () => {
                 icon._dot.visible = dock.windowsOf(app).length > 0;
@@ -83,7 +83,7 @@ class DockDash extends Dash {
         }
 
         // Middle and Ctrl clicks stay GNOME's: they open a new window
-        if (dock.isolate || dock.minimizeOnClick) {
+        if (dock.ext.isolate || dock.ext.minimizeOnClick) {
             const activate = icon.activate.bind(icon);
             icon.activate = button => {
                 const event = Clutter.get_current_event();
@@ -145,10 +145,6 @@ class Dock {
         this.ext = ext;
         this.monitor = monitor;
         this.primary = monitor.index === Main.layoutManager.primaryIndex;
-        this.byMonitor = ext.byMonitor;
-        this.byWorkspace = ext.byWorkspace;
-        this.isolate = this.byMonitor || this.byWorkspace;
-        this.minimizeOnClick = ext.minimizeOnClick;
         this.revealed = false;
         this.menuOpen = false;
         this._shown = null;
@@ -299,32 +295,27 @@ class Dock {
         return Clutter.EVENT_STOP;
     }
 
-    // The app's windows this dock lists on this workspace, the last used first
-    _windowsHere(app) {
-        const workspace = global.workspace_manager.get_active_workspace();
-        return this.windowsOf(app).filter(win => win.located_on_workspace(workspace));
-    }
-
     // A plain click on an app: minimizes it if it has focus. Isolated, it
     // goes to the app's last used window the dock lists; with none on this
     // workspace, a new window opens here, as the app shows as not running
     // here. Otherwise GNOME's. Returns whether it acted.
     click(app) {
-        if (this.minimizeOnClick) {
-            const windows = this._windowsHere(app);
+        const {ext} = this;
+        if (ext.minimizeOnClick) {
+            const windows = this.windowsOf(app, true);
             if (windows.includes(global.display.focus_window)) {
                 windows.forEach(win => win.minimize());
                 return true;
             }
         }
-        if (!this.isolate)
+        if (!ext.isolate)
             return false;
         const [win] = this.windowsOf(app);
         if (win) {
             Main.activateWindow(win);
             return true;
         }
-        if (this.byWorkspace && app.state === Shell.AppState.RUNNING && app.can_open_new_window()) {
+        if (ext.byWorkspace && app.state === Shell.AppState.RUNNING && app.can_open_new_window()) {
             app.open_new_window(-1);
             Main.overview.hide();
             return true;
@@ -335,7 +326,7 @@ class Dock {
     // To the app's next or previous window, in the order they opened so that
     // it goes round all of them; to its last used one if it has no focus
     _cycle(app, step) {
-        const windows = this._windowsHere(app);
+        const windows = this.windowsOf(app, true);
         if (!windows.length)
             return;
         const lastUsed = windows[0];
@@ -345,13 +336,15 @@ class Dock {
             ? lastUsed : windows[(focused + step + windows.length) % windows.length]);
     }
 
-    // The app's windows this dock lists: on its monitor and on the current
-    // workspace when the settings isolate them, the last used first
-    windowsOf(app) {
-        const workspace = this.byWorkspace && global.workspace_manager.get_active_workspace();
+    // The app's windows this dock lists, the last used first: on its monitor
+    // and on the current workspace when the settings isolate them, or here,
+    // on the current workspace in any case
+    windowsOf(app, here = false) {
+        const {byMonitor, byWorkspace} = this.ext;
+        const workspace = (here || byWorkspace) && global.workspace_manager.get_active_workspace();
         return app.get_windows().filter(win => !win.skip_taskbar &&
-            (!this.byMonitor || win.get_monitor() === this.monitor.index) &&
-            (!this.byWorkspace || win.located_on_workspace(workspace)));
+            (!byMonitor || win.get_monitor() === this.monitor.index) &&
+            (!workspace || win.located_on_workspace(workspace)));
     }
 
     scheduleHide(delay) {
@@ -495,15 +488,15 @@ export default class PlainDock extends Extension {
             'hidden', () => overviewSync(false),
             this);
 
-        // Isolated docks relist their apps when what they list changes
+        // Isolated docks relist their apps when what they list changes. A new
+        // window counts once it is shown.
+        const monitorChanged = (_display, _index, win) =>
+            this.byMonitor && this._windows.has(win) && this.queueSync(true);
         global.display.connectObject(
             'workareas-changed', () => this._docks.forEach(dock => dock.updateSize()),
-            'window-created', (_display, win) => {
-                this._trackWindow(win);
-                this.queueSync(this.byWorkspace);
-            },
-            'window-entered-monitor', () => this.byMonitor && this.queueSync(true),
-            'window-left-monitor', () => this.byMonitor && this.queueSync(true),
+            'window-created', (_display, win) => this._trackWindow(win),
+            'window-entered-monitor', monitorChanged,
+            'window-left-monitor', monitorChanged,
             this);
         global.workspace_manager.connectObject('active-workspace-changed',
             () => this.queueSync(this.byWorkspace), this);
@@ -540,6 +533,7 @@ export default class PlainDock extends Extension {
         const allMonitors = settings.get_boolean('all-monitors');
         this.byMonitor = allMonitors && settings.get_boolean('isolate-monitors');
         this.byWorkspace = settings.get_boolean('isolate-workspaces');
+        this.isolate = this.byMonitor || this.byWorkspace;
         this.minimizeOnClick = settings.get_boolean('minimize-on-click');
         this.cycleOnScroll = settings.get_boolean('cycle-on-scroll');
         this.badgeStyle = settings.get_boolean('notification-badges')
@@ -606,17 +600,20 @@ export default class PlainDock extends Extension {
             });
     }
 
+    // Only windows that can cover the dock: tooltips, drag icons and the like
+    // cost nothing
     _trackWindow(win) {
-        if (this._windows.has(win))
+        if (this._windows.has(win) || !COVERING_TYPES.has(win.get_window_type()))
             return;
         this._windows.add(win);
 
         const queueSync = () => this.queueSync();
+        const queueRefresh = () => this.queueSync(this.byWorkspace);
         win.connectObject(
             'position-changed', queueSync,
             'size-changed', queueSync,
-            'shown', queueSync,
-            'workspace-changed', () => this.queueSync(this.byWorkspace),
+            'shown', queueRefresh,
+            'workspace-changed', queueRefresh,
             'notify::minimized', queueSync,
             'unmanaged', () => {
                 win.disconnectObject(this);
