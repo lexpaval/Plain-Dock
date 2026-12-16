@@ -7,7 +7,7 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Dash} from 'resource:///org/gnome/shell/ui/dash.js';
 import {PressureBarrier} from 'resource:///org/gnome/shell/ui/layout.js';
@@ -15,6 +15,10 @@ import {PressureBarrier} from 'resource:///org/gnome/shell/ui/layout.js';
 // take the dock down with the badges
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/overview.js';
+import {ControlsState} from 'resource:///org/gnome/shell/ui/overviewControls.js';
+// The whole module, as for the message tray: the overview's layout on the
+// other monitors is GNOME internals
+import * as WorkspacesView from 'resource:///org/gnome/shell/ui/workspacesView.js';
 
 // The overview's own ratio (overviewControls.js): the same icon size lets its
 // dash take over from the dock in place
@@ -237,6 +241,31 @@ class Dock {
         this._size = null;
     }
 
+    // What the overview leaves free for the dock at the bottom of its monitor
+    get height() {
+        return this._size?.[1] ?? 0;
+    }
+
+    // The overview's dash sits below the window previews, which shrink away
+    // from it and grow back over it. A dock that comes up only for the
+    // overview does the same while it opens and closes; once it is open the
+    // dock is above them again, as drag and drop finds the topmost actor.
+    _setUnderOverview(under) {
+        const {overviewGroup, uiGroup} = Main.layoutManager;
+        const slot = this._slot;
+        if (under === (slot.get_parent() === overviewGroup))
+            return;
+        slot.get_parent().remove_child(slot);
+        if (under) {
+            // Above the overview's backdrop, below the monitor's previews
+            overviewGroup.insert_child_at_index(slot, 0);
+        } else {
+            // Where addChrome() puts it
+            uiGroup.add_child(slot);
+            uiGroup.set_child_below_sibling(slot, global.top_window_group);
+        }
+    }
+
     windowsOf(app) {
         return app.get_windows().filter(win =>
             win.get_monitor() === this.monitor.index && !win.skip_taskbar);
@@ -293,9 +322,12 @@ class Dock {
             return;
 
         const {dash} = this;
+        const inOverview = Main.overview.visible;
+        const moving = this.ext.overviewMoving;
         // In the overview the primary dock leaves its place to the overview's
-        // dash; the others stay, as GNOME has no dash there. A closing
-        // overview counts as left already.
+        // dash, but covers it as on the desktop while the overview opens and
+        // closes, as the dash lines up with it only once the overview is open.
+        // The others stay throughout, as GNOME has no dash there.
         const decide = remeasure => {
             const [left, top, width, height] = this._place(remeasure);
             const covered = windows.some(win => {
@@ -303,16 +335,17 @@ class Dock {
                 return r.x < left + width && r.x + r.width > left &&
                     r.y < top + height && r.y + r.height > top;
             });
-            const shown = Main.overview.visibleTarget
-                ? !this.primary
-                : this.revealed || dash.hover || this.menuOpen || !covered;
-            return [shown, height];
+            const desktop = this.revealed || dash.hover || this.menuOpen || !covered;
+            const shown = inOverview && !(this.primary && moving) ? !this.primary : desktop;
+            return [shown, height, desktop];
         };
-        let [show, height] = decide(false);
+        let [show, height, desktop] = decide(false);
         // A hidden dock's size is from before it hid: measured again before it
         // appears, as its icons may have changed meanwhile
         if (show && !dash.visible)
-            [show, height] = decide(true);
+            [show, height, desktop] = decide(true);
+        if (!this.primary)
+            this._setUnderOverview(inOverview && moving && !desktop);
         if (show === this._shown)
             return;
         this._shown = show;
@@ -344,8 +377,10 @@ export default class PlainDock extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._docks = [];
+        this._injections = null;
         this._windows = new Set();
         this._laterId = 0;
+        this.overviewMoving = false;
         this._buildPending = false;
         this._refreshPending = false;
 
@@ -358,21 +393,23 @@ export default class PlainDock extends Extension {
         this._settings.connectObject('changed', queueBuild, this);
         Main.layoutManager.connectObject('monitors-changed', queueBuild, this);
 
-        // The overview's dash lines up with the primary dock only while the
-        // overview is fully shown, so the primary dock covers it on the way in
-        // and out. The other docks slide to their overview or desktop place.
+        // The docks change place at once at each step, as the overview's dash
+        // does: it never slides
+        const overviewSync = moving => {
+            this.overviewMoving = moving;
+            this._syncAll(false);
+        };
         Main.overview.connectObject(
             'showing', () => {
                 for (const dock of this._docks) {
                     dock.revealed = false;
                     dock.cancelHide();
-                    if (!dock.primary)
-                        dock.sync(true);
                 }
+                overviewSync(true);
             },
-            'shown', () => this._docks.forEach(dock => dock.sync(false)),
-            'hiding', () => this._docks.forEach(dock => dock.sync(!dock.primary)),
-            'hidden', () => this._syncAll(false),
+            'shown', () => overviewSync(false),
+            'hiding', () => overviewSync(true),
+            'hidden', () => overviewSync(false),
             this);
 
         // Isolated docks relist their apps when a window changes monitor
@@ -445,6 +482,8 @@ export default class PlainDock extends Extension {
         this._docks = (allMonitors ? monitors : [primaryMonitor])
             .filter(Boolean)
             .map(monitor => new Dock(this, monitor));
+        if (this._docks.some(dock => !dock.primary))
+            this._leaveRoomInOverview();
 
         const windows = this.coveringWindows();
         for (const dock of this._docks)
@@ -452,6 +491,8 @@ export default class PlainDock extends Extension {
     }
 
     _teardown() {
+        this._injections?.clear();
+        this._injections = null;
         for (const dock of this._docks)
             dock.destroy();
         this._docks = [];
@@ -459,6 +500,30 @@ export default class PlainDock extends Extension {
         Main.messageTray.disconnectObject(this);
         for (const source of Main.messageTray.getSources())
             source.disconnectObject(this);
+    }
+
+    // The overview leaves room for the docks on the other monitors, as it does
+    // for its dash on the primary. Only while there are such docks.
+    _leaveRoomInOverview() {
+        const display = WorkspacesView.SecondaryMonitorDisplay?.prototype;
+        if (typeof display?._getWorkspacesBoxForState !== 'function')
+            return;
+        const docks = this._docks;
+        this._injections = new InjectionManager();
+        // (state, contentBox, padding, thumbnailsHeight, spacing) since GNOME 40
+        this._injections.overrideMethod(display, '_getWorkspacesBoxForState', original =>
+            function (state, box, ...args) {
+                const workspaceBox = original.call(this, state, box, ...args);
+                const dock = docks.find(d => d.monitor.index === this._monitorIndex);
+                // Other arguments mean GNOME changed: its own layout then
+                if (state !== ControlsState.HIDDEN && dock?.height &&
+                    box instanceof Clutter.ActorBox && workspaceBox instanceof Clutter.ActorBox) {
+                    const spacing = args[2] || 0;
+                    workspaceBox.y2 = Math.max(workspaceBox.y1,
+                        Math.min(workspaceBox.y2, box.get_height() - dock.height - spacing));
+                }
+                return workspaceBox;
+            });
     }
 
     _trackWindow(win) {

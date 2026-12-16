@@ -268,8 +268,9 @@ async function run(dir) {
     await shot('06a-overview-opening');
     await wait(1400);
     expectDock('overview open: dock hidden', false);
-    check('overview with all monitors off: no dock on the second monitor',
-        ext()._docks.length === 1 && Main.layoutManager.monitors.length === 2);
+    check('overview with all monitors off: no dock on the second monitor, its layout untouched',
+        ext()._docks.length === 1 && Main.layoutManager.monitors.length === 2 &&
+        ext()._injections === null);
     const overviewPoints = [[m.width / 2, m.height / 2], [m.width / 2, m.height - 50], [200, 200], [m.width - 200, m.height / 2]];
     const pickedInOverview = dockPicked(overviewPoints);
     check('overview: drag and drop never finds the dock', pickedInOverview.length === 0, pickedInOverview.join(' '));
@@ -392,7 +393,8 @@ async function run(dir) {
     await wait(1500);
     const docks = () => ext()._docks;
     const shownList = () => docks().map(d => d._shown).join(',');
-    check('all monitors: one dock each', docks().length === 2 && shownList() === 'true,true',
+    check('all monitors: one dock each, the second monitor\'s overview leaves it room',
+        docks().length === 2 && shownList() === 'true,true' && ext()._injections !== null,
         `docks=${docks().length} shown=${shownList()}`);
     check('second dock sits centred on the second monitor',
         docks()[1].monitor.index === second.index && centred(docks()[1]),
@@ -402,13 +404,27 @@ async function run(dir) {
     check('window over the second dock hides only that one', shownList() === 'true,false',
         `shown=${shownList()}`);
     await shot('10-two-monitors');
+    // The second dock does what the overview's dash does on the primary
+    const {overviewGroup, uiGroup} = Main.layoutManager;
+    const underOverview = d => d._slot.get_parent() === overviewGroup &&
+        d.dash.translation_y === 0;
     Main.overview.show();
     await wait(100);
-    check('overview opening: primary dock stays on top, the covered second slides in',
-        shownList() === 'true,true', `shown=${shownList()}`);
+    check('overview opening: primary dock stays on top, the covered second is in place under the previews',
+        shownList() === 'true,true' && underOverview(docks()[1]),
+        `shown=${shownList()} parent=${docks()[1]._slot.get_parent()?.name} y=${docks()[1].dash.translation_y}`);
+    await shot('10a-overview-two-monitors-opening');
     await wait(1400);
-    check('overview open: primary hands over to the overview dash, the second stays',
-        shownList() === 'false,true', `shown=${shownList()}`);
+    check('overview open: primary hands over to the overview dash, the second stays on top',
+        shownList() === 'false,true' && docks()[1]._slot.get_parent() === uiGroup,
+        `shown=${shownList()} parent=${docks()[1]._slot.get_parent()?.name}`);
+    const secondDisplay = find(overviewGroup, a =>
+        a.constructor.name === 'SecondaryMonitorDisplay' && a._monitorIndex === second.index);
+    const previewBottom = secondDisplay
+        ? secondDisplay._workspacesView.get_transformed_extents().get_bottom_left().y : NaN;
+    check('overview open: the second monitor\'s previews end above its dock',
+        previewBottom <= docks()[1]._slot.y,
+        `previews end ${previewBottom}, dock at ${docks()[1]._slot.y}`);
     await shot('10b-overview-two-monitors');
     const secondDock = [second.x + second.width / 2, second.y + second.height - 50];
     const pickedOverview = dockPicked([...overviewPoints, [second.x + second.width / 2, second.height / 2]]);
@@ -418,11 +434,13 @@ async function run(dir) {
         dockPicked([secondDock]).length === 1);
     Main.overview.hide();
     await wait(100);
-    check('overview closing: primary back at once, the covered second slides away',
-        shownList() === 'true,false', `shown=${shownList()}`);
+    check('overview closing: primary back at once, the covered second stays under the previews',
+        shownList() === 'true,true' && underOverview(docks()[1]),
+        `shown=${shownList()} parent=${docks()[1]._slot.get_parent()?.name}`);
     await wait(1400);
-    check('overview closed: the covered second stays hidden', shownList() === 'true,false',
-        `shown=${shownList()}`);
+    check('overview closed: the covered second is hidden and back on top',
+        shownList() === 'true,false' && docks()[1]._slot.get_parent() === uiGroup,
+        `shown=${shownList()} parent=${docks()[1]._slot.get_parent()?.name}`);
     win.move_frame(true, 100, 100);
     await wait(1000);
 
