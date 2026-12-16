@@ -145,7 +145,9 @@ class Dock {
         this.ext = ext;
         this.monitor = monitor;
         this.primary = monitor.index === Main.layoutManager.primaryIndex;
-        this.isolate = ext.isolate;
+        this.byMonitor = ext.byMonitor;
+        this.byWorkspace = ext.byWorkspace;
+        this.isolate = this.byMonitor || this.byWorkspace;
         this.minimizeOnClick = ext.minimizeOnClick;
         this.revealed = false;
         this.menuOpen = false;
@@ -297,17 +299,16 @@ class Dock {
         return Clutter.EVENT_STOP;
     }
 
-    // The app's windows on this workspace, and on this monitor when
-    // isolated, the last used first
+    // The app's windows this dock lists on this workspace, the last used first
     _windowsHere(app) {
         const workspace = global.workspace_manager.get_active_workspace();
-        return (this.isolate ? this.windowsOf(app) : app.get_windows())
-            .filter(win => !win.skip_taskbar && win.located_on_workspace(workspace));
+        return this.windowsOf(app).filter(win => win.located_on_workspace(workspace));
     }
 
-    // A plain click on an app: minimizes it if it has focus, goes to its last
-    // used window on this monitor when isolated, else GNOME's. Returns
-    // whether it acted.
+    // A plain click on an app: minimizes it if it has focus. Isolated, it
+    // goes to the app's last used window the dock lists; with none on this
+    // workspace, a new window opens here, as the app shows as not running
+    // here. Otherwise GNOME's. Returns whether it acted.
     click(app) {
         if (this.minimizeOnClick) {
             const windows = this._windowsHere(app);
@@ -316,10 +317,19 @@ class Dock {
                 return true;
             }
         }
-        const [win] = this.isolate ? this.windowsOf(app) : [];
-        if (win)
+        if (!this.isolate)
+            return false;
+        const [win] = this.windowsOf(app);
+        if (win) {
             Main.activateWindow(win);
-        return !!win;
+            return true;
+        }
+        if (this.byWorkspace && app.state === Shell.AppState.RUNNING && app.can_open_new_window()) {
+            app.open_new_window(-1);
+            Main.overview.hide();
+            return true;
+        }
+        return false;
     }
 
     // To the app's next or previous window, in the order they opened so that
@@ -335,9 +345,13 @@ class Dock {
             ? lastUsed : windows[(focused + step + windows.length) % windows.length]);
     }
 
+    // The app's windows this dock lists: on its monitor and on the current
+    // workspace when the settings isolate them, the last used first
     windowsOf(app) {
-        return app.get_windows().filter(win =>
-            win.get_monitor() === this.monitor.index && !win.skip_taskbar);
+        const workspace = this.byWorkspace && global.workspace_manager.get_active_workspace();
+        return app.get_windows().filter(win => !win.skip_taskbar &&
+            (!this.byMonitor || win.get_monitor() === this.monitor.index) &&
+            (!this.byWorkspace || win.located_on_workspace(workspace)));
     }
 
     scheduleHide(delay) {
@@ -481,24 +495,18 @@ export default class PlainDock extends Extension {
             'hidden', () => overviewSync(false),
             this);
 
-        // Isolated docks relist their apps when a window changes monitor
-        const queueRefresh = () => {
-            if (!this.isolate)
-                return;
-            this._refreshPending = true;
-            this.queueSync();
-        };
+        // Isolated docks relist their apps when what they list changes
         global.display.connectObject(
             'workareas-changed', () => this._docks.forEach(dock => dock.updateSize()),
             'window-created', (_display, win) => {
                 this._trackWindow(win);
-                this.queueSync();
+                this.queueSync(this.byWorkspace);
             },
-            'window-entered-monitor', queueRefresh,
-            'window-left-monitor', queueRefresh,
+            'window-entered-monitor', () => this.byMonitor && this.queueSync(true),
+            'window-left-monitor', () => this.byMonitor && this.queueSync(true),
             this);
         global.workspace_manager.connectObject('active-workspace-changed',
-            () => this.queueSync(), this);
+            () => this.queueSync(this.byWorkspace), this);
 
         for (const actor of global.get_window_actors())
             this._trackWindow(actor.meta_window);
@@ -530,7 +538,8 @@ export default class PlainDock extends Extension {
 
         const settings = this._settings;
         const allMonitors = settings.get_boolean('all-monitors');
-        this.isolate = allMonitors && settings.get_boolean('isolate-monitors');
+        this.byMonitor = allMonitors && settings.get_boolean('isolate-monitors');
+        this.byWorkspace = settings.get_boolean('isolate-workspaces');
         this.minimizeOnClick = settings.get_boolean('minimize-on-click');
         this.cycleOnScroll = settings.get_boolean('cycle-on-scroll');
         this.badgeStyle = settings.get_boolean('notification-badges')
@@ -607,12 +616,12 @@ export default class PlainDock extends Extension {
             'position-changed', queueSync,
             'size-changed', queueSync,
             'shown', queueSync,
-            'workspace-changed', queueSync,
+            'workspace-changed', () => this.queueSync(this.byWorkspace),
             'notify::minimized', queueSync,
             'unmanaged', () => {
                 win.disconnectObject(this);
                 this._windows.delete(win);
-                this.queueSync();
+                this.queueSync(this.byWorkspace);
             },
             this);
     }
@@ -643,8 +652,11 @@ export default class PlainDock extends Extension {
                 win.showing_on_its_workspace());
     }
 
-    // Windows move in bursts: one check per frame covers a whole drag
-    queueSync() {
+    // Windows move in bursts: one check per frame covers a whole drag. With
+    // refresh, the docks also relist their apps then.
+    queueSync(refresh = false) {
+        if (refresh)
+            this._refreshPending = true;
         if (this._laterId || Main.overview.visible)
             return;
         this._laterId = global.compositor.get_laters().add(

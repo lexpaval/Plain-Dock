@@ -12,7 +12,7 @@ export default class PlainDockPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
         window._settings = settings;
-        window.set_default_size(560, 640);
+        window.set_default_size(560, 700);
 
         const page = new Adw.PreferencesPage();
         window.add(page);
@@ -34,6 +34,13 @@ export default class PlainDockPreferences extends ExtensionPreferences {
 
         const apps = new Adw.PreferencesGroup({title: 'Apps'});
         page.add(apps);
+
+        const workspace = new Adw.SwitchRow({
+            title: 'Only Apps on the Current Workspace',
+            subtitle: 'The dock shows pinned apps and the apps with windows on the current workspace',
+        });
+        settings.bind('isolate-workspaces', workspace, 'active', Gio.SettingsBindFlags.DEFAULT);
+        apps.add(workspace);
 
         const minimize = new Adw.SwitchRow({
             title: 'Minimize on Click',

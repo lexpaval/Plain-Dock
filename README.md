@@ -23,6 +23,9 @@ Settings:
   monitors keep their dock, next to the overview's own dash.
 - Only apps on the same monitor: each dock shows pinned apps and the apps with
   windows on its monitor; clicking an app goes to its window there.
+- Only apps on the current workspace: the dock shows pinned apps and the
+  apps with windows on the current workspace; clicking an app with none
+  there opens a new window.
 - Minimize on click: clicking the focused app minimizes its windows.
 - Cycle windows on scroll: scrolling over an app goes through its windows.
 - Notification badges, as a number or a dot: how many notifications the app

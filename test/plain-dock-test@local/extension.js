@@ -524,6 +524,47 @@ async function run(dir) {
     } else {
         check('cycle on scroll: Calculator opens a second window', false);
     }
+
+    // Only the current workspace's apps, here with each monitor's own apps
+    const nextWindow = () => new Promise(resolve => {
+        const id = global.display.connect('window-created', (_display, w) => {
+            global.display.disconnect(id);
+            resolve(w);
+        });
+    });
+    const toWorkspace = async index => {
+        wm.get_workspace_by_index(index).activate(global.get_current_time());
+        await wait(1200);
+    };
+    Main.activateWindow(win);
+    win.change_workspace_by_index(1, false);
+    await wait(1000);
+    check('workspaces not isolated: an app on another workspace stays listed',
+        apps(docks()[0]).includes(zenity), where());
+    settings.set_boolean('isolate-workspaces', true);
+    await wait(1500);
+    check('workspaces isolated: an app on another workspace leaves the dock',
+        !apps(docks()[0]).includes(zenity) && dotOf(docks()[0], CALC) === true,
+        `${where()} calc dot=${dotOf(docks()[0], CALC)}`);
+    await toWorkspace(1);
+    check('on its workspace: the app is back, pinned Calculator shows not running there',
+        apps(docks()[0]).includes(zenity) && dotOf(docks()[0], CALC) === false,
+        `${where()} calc dot=${dotOf(docks()[0], CALC)}`);
+    const created = nextWindow();
+    calcIcon().activate(Clutter.BUTTON_PRIMARY);
+    const calc4 = await Promise.race([created, wait(4000).then(() => null)]);
+    await wait(1500);
+    check('a click on an app with no window here opens one here',
+        calc4?.get_workspace()?.index() === 1 && wm.get_active_workspace_index() === 1 &&
+        dotOf(docks()[0], CALC) === true,
+        `window=${!!calc4} on=${calc4?.get_workspace()?.index()} active=${wm.get_active_workspace_index()}`);
+    calc4?.delete(global.get_current_time());
+    await wait(1000);
+    win.change_workspace_by_index(0, false);
+    await toWorkspace(0);
+    check('window moved back: its app follows', apps(docks()[0]).includes(zenity), where());
+    settings.set_boolean('isolate-workspaces', false);
+    await wait(1500);
     calc2.delete(global.get_current_time());
     await wait(1000);
 

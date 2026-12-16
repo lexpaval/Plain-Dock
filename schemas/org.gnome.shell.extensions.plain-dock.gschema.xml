@@ -9,6 +9,10 @@
       <default>false</default>
       <summary>Each dock shows only the apps with windows on its monitor, besides pinned apps</summary>
     </key>
+    <key name="isolate-workspaces" type="b">
+      <default>false</default>
+      <summary>Each dock shows only the apps with windows on the current workspace, besides pinned apps</summary>
+    </key>
     <key name="minimize-on-click" type="b">
       <default>false</default>
       <summary>Clicking the focused app minimizes its windows</summary>
