@@ -11,14 +11,15 @@ import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extension
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Dash} from 'resource:///org/gnome/shell/ui/dash.js';
 import {PressureBarrier} from 'resource:///org/gnome/shell/ui/layout.js';
-// The whole module, not the name: a missing name would fail the import and
-// take the dock down with the badges
+// Whole modules, not names, for what only a setting or a detail needs: a
+// name GNOME drops would fail the import and take the whole dock down
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
-import {ANIMATION_TIME} from 'resource:///org/gnome/shell/ui/overview.js';
-import {ControlsState} from 'resource:///org/gnome/shell/ui/overviewControls.js';
-// The whole module, as for the message tray: the overview's layout on the
-// other monitors is GNOME internals
+import * as Overview from 'resource:///org/gnome/shell/ui/overview.js';
+import * as OverviewControls from 'resource:///org/gnome/shell/ui/overviewControls.js';
 import * as WorkspacesView from 'resource:///org/gnome/shell/ui/workspacesView.js';
+
+// The overview's own duration, for the dock's slide
+const ANIMATION_TIME = Overview.ANIMATION_TIME ?? 250;
 
 // The overview's own ratio (overviewControls.js): the same icon size lets its
 // dash take over from the dock in place
@@ -67,8 +68,8 @@ class BottomCentre extends Clutter.Constraint {
 
 // A subclass, since only a Dash can override which running apps it lists,
 // how it builds app icons and what its app menus do. Dash internals are
-// touched only for the settings that need them: should GNOME change them,
-// a setting breaks, not the dock.
+// touched only for the settings that need them, and checked before use:
+// should GNOME change them, a setting stops working, not the dock.
 const DockDash = GObject.registerClass(
 class DockDash extends Dash {
     _init(dock) {
@@ -76,7 +77,7 @@ class DockDash extends Dash {
         this._badges = new WeakMap();
         super._init();
 
-        if (dock.ext.isolate) {
+        if (dock.ext.isolate && this._appSystem) {
             const appSystem = this._appSystem;
             this._appSystem = {
                 get_running: () => appSystem.get_running().filter(app =>
@@ -89,8 +90,10 @@ class DockDash extends Dash {
         const item = super._createAppItem(app);
         const icon = item.child;
         const dock = this._dock;
+        if (!icon?.app)
+            return item;
 
-        if (dock.ext.isolate) {
+        if (dock.ext.isolate && icon._dot) {
             // Running dot goes by this monitor's windows only
             icon._updateRunningStyle = () => {
                 icon._dot.visible = dock.windowsOf(app).length > 0;
@@ -127,13 +130,13 @@ class DockDash extends Dash {
     }
 
     icons() {
-        return this._box.get_children().map(item => item.child).filter(icon => icon?.app);
+        return (this._box?.get_children() ?? []).map(item => item.child).filter(icon => icon?.app);
     }
 
     updateBadge(icon) {
         const count = this._dock.ext.notificationCount(icon.app);
         let badge = this._badges.get(icon);
-        if (!count) {
+        if (!count || !icon._iconContainer) {
             badge?.hide();
             return;
         }
@@ -188,7 +191,7 @@ class Dock {
         // At shell shutdown the stage goes before the extension is disabled
         this._slot.connectObject('destroy', () => (this._destroyed = true), this);
 
-        this.dash.showAppsButton.connectObject('notify::checked', button => {
+        this.dash.showAppsButton?.connectObject('notify::checked', button => {
             if (!button.checked)
                 return;
             button.checked = false;
@@ -321,7 +324,7 @@ class Dock {
             Main.activateWindow(win);
             return true;
         }
-        if (ext.byWorkspace && app.state === Shell.AppState.RUNNING && app.can_open_new_window()) {
+        if (ext.isolateWorkspaces && app.state === Shell.AppState.RUNNING && app.can_open_new_window()) {
             app.open_new_window(-1);
             Main.overview.hide();
             return true;
@@ -346,10 +349,10 @@ class Dock {
     // and on the current workspace when the settings isolate them, or here,
     // on the current workspace in any case
     windowsOf(app, here = false) {
-        const {byMonitor, byWorkspace} = this.ext;
-        const workspace = (here || byWorkspace) && global.workspace_manager.get_active_workspace();
+        const {isolateMonitors, isolateWorkspaces} = this.ext;
+        const workspace = (here || isolateWorkspaces) && global.workspace_manager.get_active_workspace();
         return app.get_windows().filter(win => !win.skip_taskbar &&
-            (!byMonitor || win.get_monitor() === this.monitor.index) &&
+            (!isolateMonitors || win.get_monitor() === this.monitor.index) &&
             (!workspace || win.located_on_workspace(workspace)));
     }
 
@@ -494,7 +497,7 @@ export default class PlainDock extends Extension {
         // Isolated docks relist their apps when what they list changes. A new
         // window counts once it is shown.
         const monitorChanged = (_display, _index, win) =>
-            this.byMonitor && this._windows.has(win) && this.queueSync(true);
+            this.isolateMonitors && this._windows.has(win) && this.queueSync(true);
         global.display.connectObject(
             'workareas-changed', () => this._docks.forEach(dock => dock.updateSize()),
             'window-created', (_display, win) => this._trackWindow(win),
@@ -502,7 +505,7 @@ export default class PlainDock extends Extension {
             'window-left-monitor', monitorChanged,
             this);
         global.workspace_manager.connectObject('active-workspace-changed',
-            () => this.queueSync(this.byWorkspace), this);
+            () => this.queueSync(this.isolateWorkspaces), this);
 
         for (const actor of global.get_window_actors())
             this._trackWindow(actor.meta_window);
@@ -534,9 +537,9 @@ export default class PlainDock extends Extension {
 
         const settings = this._settings;
         const allMonitors = settings.get_boolean('all-monitors');
-        this.byMonitor = allMonitors && settings.get_boolean('isolate-monitors');
-        this.byWorkspace = settings.get_boolean('isolate-workspaces');
-        this.isolate = this.byMonitor || this.byWorkspace;
+        this.isolateMonitors = allMonitors && settings.get_boolean('isolate-monitors');
+        this.isolateWorkspaces = settings.get_boolean('isolate-workspaces');
+        this.isolate = this.isolateMonitors || this.isolateWorkspaces;
         this.minimizeOnClick = settings.get_boolean('minimize-on-click');
         this.cycleOnScroll = settings.get_boolean('cycle-on-scroll');
         this.badgeStyle = settings.get_boolean('notification-badges')
@@ -583,7 +586,8 @@ export default class PlainDock extends Extension {
     // for its dash on the primary. Only while there are such docks.
     _leaveRoomInOverview() {
         const display = WorkspacesView.SecondaryMonitorDisplay?.prototype;
-        if (typeof display?._getWorkspacesBoxForState !== 'function')
+        const hidden = OverviewControls.ControlsState?.HIDDEN;
+        if (typeof display?._getWorkspacesBoxForState !== 'function' || hidden === undefined)
             return;
         const docks = this._docks;
         this._injections = new InjectionManager();
@@ -593,7 +597,7 @@ export default class PlainDock extends Extension {
                 const workspaceBox = original.call(this, state, box, ...args);
                 const dock = docks.find(d => d.monitor.index === this._monitorIndex);
                 // Other arguments mean GNOME changed: its own layout then
-                if (state !== ControlsState.HIDDEN && dock?.height &&
+                if (state !== hidden && dock?.height &&
                     box instanceof Clutter.ActorBox && workspaceBox instanceof Clutter.ActorBox) {
                     const spacing = args[2] || 0;
                     workspaceBox.y2 = Math.max(workspaceBox.y1,
@@ -611,7 +615,7 @@ export default class PlainDock extends Extension {
         this._windows.add(win);
 
         const queueSync = () => this.queueSync();
-        const queueRefresh = () => this.queueSync(this.byWorkspace);
+        const queueRefresh = () => this.queueSync(this.isolateWorkspaces);
         win.connectObject(
             'position-changed', queueSync,
             'size-changed', queueSync,
@@ -621,7 +625,7 @@ export default class PlainDock extends Extension {
             'unmanaged', () => {
                 win.disconnectObject(this);
                 this._windows.delete(win);
-                this.queueSync(this.byWorkspace);
+                this.queueSync(this.isolateWorkspaces);
             },
             this);
     }
@@ -640,8 +644,11 @@ export default class PlainDock extends Extension {
 
     // GTK and freedesktop sources both carry the app's id in their policy
     notificationCount(app) {
+        const Policy = MessageTray.NotificationApplicationPolicy;
+        if (!Policy)
+            return 0;
         return Main.messageTray.getSources()
-            .filter(source => source.policy instanceof MessageTray.NotificationApplicationPolicy &&
+            .filter(source => source.policy instanceof Policy &&
                 `${source.policy.id}.desktop` === app.get_id())
             .reduce((sum, source) => sum + source.count, 0);
     }
@@ -667,19 +674,22 @@ export default class PlainDock extends Extension {
             });
     }
 
+    _refresh() {
+        this._refreshPending = false;
+        for (const dock of this._docks) {
+            dock.dash._queueRedisplay?.();
+            for (const icon of dock.dash.icons())
+                icon._updateRunningStyle?.();
+        }
+    }
+
     _syncAll(animate) {
         if (this._buildPending) {
             this._buildPending = false;
             this._build();
         }
-        if (this._refreshPending) {
-            this._refreshPending = false;
-            for (const dock of this._docks) {
-                dock.dash._queueRedisplay();
-                for (const icon of dock.dash.icons())
-                    icon._updateRunningStyle();
-            }
-        }
+        if (this._refreshPending)
+            this._refresh();
         const windows = this.coveringWindows();
         for (const dock of this._docks)
             dock.sync(animate, windows);
