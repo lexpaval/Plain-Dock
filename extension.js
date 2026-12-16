@@ -660,16 +660,20 @@ export default class PlainDock extends Extension {
     }
 
     // Windows move in bursts: one check per frame covers a whole drag. With
-    // refresh, the docks also relist their apps then.
+    // refresh, the docks also relist their apps then. In the overview the
+    // docks keep their place until it closes, but their apps still follow.
     queueSync(refresh = false) {
         if (refresh)
             this._refreshPending = true;
-        if (this._laterId || Main.overview.visible)
+        if (this._laterId || (Main.overview.visible && !this._refreshPending))
             return;
         this._laterId = global.compositor.get_laters().add(
             Meta.LaterType.BEFORE_REDRAW, () => {
                 this._laterId = 0;
-                this._syncAll(true);
+                if (Main.overview.visible)
+                    this._refresh();
+                else
+                    this._syncAll(true);
                 return GLib.SOURCE_REMOVE;
             });
     }

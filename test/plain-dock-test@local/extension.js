@@ -569,6 +569,21 @@ async function run(dir) {
     win.change_workspace_by_index(0, false);
     await toWorkspace(0);
     check('window moved back: its app follows', apps(docks()[0]).includes(zenity), where());
+    // The other monitor's dock stays in the overview: its apps follow the
+    // workspace there too. All monitors' apps, so it lists the window.
+    settings.set_boolean('isolate-monitors', false);
+    await wait(1500);
+    Main.overview.show();
+    await wait(1500);
+    check('overview: the other monitor\'s dock lists the workspace\'s apps',
+        apps(docks()[1]).includes(zenity), where());
+    await toWorkspace(1);
+    check('overview: switching workspace there relists it',
+        !apps(docks()[1]).includes(zenity), where());
+    await toWorkspace(0);
+    check('overview: and back', apps(docks()[1]).includes(zenity), where());
+    Main.overview.hide();
+    await wait(1500);
     settings.set_boolean('isolate-workspaces', false);
     await wait(1500);
     calc2.delete(global.get_current_time());
