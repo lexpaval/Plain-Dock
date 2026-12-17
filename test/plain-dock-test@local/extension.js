@@ -412,17 +412,17 @@ async function run(dir) {
     await shot('10-two-monitors');
     // The second dock does what the overview's dash does on the primary
     const {overviewGroup, uiGroup} = Main.layoutManager;
-    const underOverview = d => d._slot.get_parent() === overviewGroup &&
-        d.dash.translation_y === 0;
+    const inOverviewGroup = d => d._slot.get_parent() === overviewGroup &&
+        d.dash.mapped && d.dash.translation_y === 0;
     Main.overview.show();
     await wait(100);
     check('overview opening: primary dock stays on top, the covered second is in place under the previews',
-        shownList() === 'true,true' && underOverview(docks()[1]),
+        shownList() === 'true,true' && inOverviewGroup(docks()[1]),
         `shown=${shownList()} parent=${docks()[1]._slot.get_parent()?.name} y=${docks()[1].dash.translation_y}`);
     await shot('10a-overview-two-monitors-opening');
     await wait(1400);
-    check('overview open: primary hands over to the overview dash, the second stays on top',
-        shownList() === 'false,true' && docks()[1]._slot.get_parent() === uiGroup,
+    check('overview open: primary hands over to the overview dash, the covered second stays under the previews',
+        shownList() === 'false,true' && inOverviewGroup(docks()[1]),
         `shown=${shownList()} parent=${docks()[1]._slot.get_parent()?.name}`);
     const secondDisplay = find(overviewGroup, a =>
         a.constructor.name === 'SecondaryMonitorDisplay' && a._monitorIndex === second.index);
@@ -432,21 +432,74 @@ async function run(dir) {
         previewBottom <= slotY(docks()[1]),
         `previews end ${previewBottom}, dock at ${slotY(docks()[1])}`);
     await shot('10b-overview-two-monitors');
-    const secondDock = [second.x + second.width / 2, second.y + second.height - 50];
+    // Through GNOME 50 the gaps between icons are non-reactive.
+    const secondDock = center(docks()[1].dash.icons()[0]);
     const pickedOverview = dockPicked([...overviewPoints, [second.x + second.width / 2, second.height / 2]]);
     check('overview, two docks: drag and drop finds no dock away from the second one',
         pickedOverview.length === 0, pickedOverview.join(' '));
-    check('overview, two docks: the second dock takes drops where it is',
+    const secondTarget = () => global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ...secondDock);
+    check('overview: the covered second dock takes clicks', docks()[1]._slot.contains(secondTarget()));
+    const dragIcon = docks()[1].dash.icons()[1];
+    Main.overview.beginItemDrag(dragIcon);
+    await wait(100);
+    check('overview: the second dock takes app drops where it is',
         dockPicked([secondDock]).length === 1);
+    Main.overview.endItemDrag(dragIcon);
+    Main.overview.beginWindowDrag(win);
+    await wait(100);
+    check('overview: the second dock takes window drops where it is',
+        dockPicked([secondDock]).length === 1);
+    Main.overview.cancelledWindowDrag(win);
+    Main.overview.endWindowDrag(win);
+    await wait(100);
+    check('overview: the second dock goes back under the previews after a drag',
+        dockPicked([secondDock]).length === 0 && docks()[1]._slot.contains(secondTarget()));
     Main.overview.hide();
     await wait(100);
     check('overview closing: primary back at once, the covered second stays under the previews',
-        shownList() === 'true,true' && underOverview(docks()[1]),
+        shownList() === 'true,true' && inOverviewGroup(docks()[1]),
         `shown=${shownList()} parent=${docks()[1]._slot.get_parent()?.name}`);
     await wait(1400);
     check('overview closed: the covered second is hidden and back on top',
         shownList() === 'true,false' && docks()[1]._slot.get_parent() === uiGroup,
         `shown=${shownList()} parent=${docks()[1]._slot.get_parent()?.name}`);
+
+    // Hold a swipe partway back to a fullscreen window, before 'hiding'.
+    // Drive Shell's gesture handlers so the preview stops over the dock.
+    win.make_fullscreen();
+    await wait(1200);
+    const tracker = {confirmSwipe() {}};
+    const swipeTo = async progress => {
+        Main.overview._gestureBegin(tracker);
+        Main.overview._gestureUpdate(tracker, progress);
+        await wait(200);
+    };
+    const finishSwipe = async target => {
+        Main.overview._gestureEnd(tracker, 250, target);
+        await wait(800);
+    };
+    await swipeTo(0.5);
+    check('swipe into overview: the fullscreen preview uncovers the second dock',
+        win.is_fullscreen() && win.get_monitor() === second.index && inOverviewGroup(docks()[1]));
+    await finishSwipe(1);
+    await moveTo(...secondDock);
+    await swipeTo(0.2);
+    const fullscreenPreview = find(overviewGroup, a =>
+        a.constructor.name === 'WindowPreview' && a.metaWindow === win);
+    check('swipe out before release: the fullscreen preview covers the second dock',
+        Main.overview.visibleTarget && inOverviewGroup(docks()[1]) &&
+        fullscreenPreview?.contains(secondTarget()));
+    await shot('10c-fullscreen-swipe');
+    await finishSwipe(1);
+    check('swipe cancelled: the second dock takes clicks again',
+        docks()[1]._slot.contains(secondTarget()));
+    await swipeTo(0.2);
+    await finishSwipe(0);
+    check('swipe completed: the second dock is hidden behind the fullscreen window',
+        !Main.overview.visible && !docks()[1].dash.mapped && docks()[1]._slot.get_parent() === uiGroup);
+    await moveTo(m.width / 2, m.height / 2);
+    win.unmake_fullscreen();
+    await wait(1200);
     win.move_frame(true, 100, 100);
     await wait(1000);
 
@@ -571,7 +624,10 @@ async function run(dir) {
     check('window moved back: its app follows', apps(docks()[0]).includes(zenity), where());
     // The other monitor's dock stays in the overview: its apps follow the
     // workspace there too. All monitors' apps, so it lists the window.
+    const mutter = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+    mutter.set_boolean('workspaces-only-on-primary', false);
     settings.set_boolean('isolate-monitors', false);
+    win.move_frame(true, second.x + (second.width - 500) / 2, second.height - 300);
     await wait(1500);
     Main.overview.show();
     await wait(1500);
@@ -580,10 +636,19 @@ async function run(dir) {
     await toWorkspace(1);
     check('overview: switching workspace there relists it',
         !apps(docks()[1]).includes(zenity), where());
+    check('overview: the empty workspace keeps the second dock on top',
+        docks()[1]._slot.get_parent() === uiGroup);
+    const source = docks()[1].dash.icons()[0];
+    Main.overview.beginItemDrag(source);
     await toWorkspace(0);
     check('overview: and back', apps(docks()[1]).includes(zenity), where());
+    check('overview: the newly covered second dock still takes drops during a drag',
+        inOverviewGroup(docks()[1]) && dockPicked([center(source)]).length === 1);
+    Main.overview.endItemDrag(source);
     Main.overview.hide();
     await wait(1500);
+    win.move_frame(true, 100, 100);
+    mutter.reset('workspaces-only-on-primary');
     settings.set_boolean('isolate-workspaces', false);
     await wait(1500);
     calc2.delete(global.get_current_time());

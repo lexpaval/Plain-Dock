@@ -188,6 +188,22 @@ class Dock {
         this._slot.add_constraint(new BottomCentre(monitor));
         Main.layoutManager.addChrome(this._slot, {trackFullscreen: true});
 
+        if (!this.primary) {
+            // Drops pick even the non-reactive monitor above the dash.
+            // Raise the dock for a drag without unmapping the drag source.
+            this._dragging = false;
+            const raise = () => this._setDragging(true);
+            const lower = () => this._setDragging(false);
+            Main.overview.connectObject(
+                'item-drag-begin', raise,
+                'item-drag-end', lower,
+                'item-drag-cancelled', lower,
+                'window-drag-begin', raise,
+                'window-drag-end', lower,
+                'window-drag-cancelled', lower,
+                this._slot);
+        }
+
         // At shell shutdown the stage goes before the extension is disabled
         this._slot.connectObject('destroy', () => (this._destroyed = true), this);
 
@@ -268,24 +284,33 @@ class Dock {
         return this._size?.[1] ?? 0;
     }
 
-    // The overview's dash sits below the window previews, which shrink away
-    // from it and grow back over it. A dock that comes up only for the
-    // overview does the same while it opens and closes; once it is open the
-    // dock is above them again, as drag and drop finds the topmost actor.
+    // Keep a covered dock below the previews throughout the overview. On a
+    // swipe back to the desktop, 'hiding' comes only when the fingers lift.
     _setUnderOverview(under) {
-        const {overviewGroup, uiGroup} = Main.layoutManager;
+        const {overviewGroup} = Main.layoutManager;
         const slot = this._slot;
         if (under === (slot.get_parent() === overviewGroup))
             return;
-        slot.get_parent().remove_child(slot);
         if (under) {
-            // Above the overview's backdrop, below the monitor's previews
-            overviewGroup.insert_child_at_index(slot, 0);
+            Main.layoutManager.removeChrome(slot);
+            // A workspace switch can bring the dock here mid-drag.
+            overviewGroup.insert_child_at_index(slot, this._dragging ? -1 : 0);
+            slot.show();
         } else {
-            // Where addChrome() puts it
-            uiGroup.add_child(slot);
-            uiGroup.set_child_below_sibling(slot, global.top_window_group);
+            overviewGroup.remove_child(slot);
+            Main.layoutManager.addChrome(slot, {trackFullscreen: true});
         }
+    }
+
+    _setDragging(dragging) {
+        this._dragging = dragging;
+        const {overviewGroup} = Main.layoutManager;
+        if (this._slot.get_parent() !== overviewGroup)
+            return;
+        if (dragging)
+            overviewGroup.set_child_above_sibling(this._slot, null);
+        else
+            overviewGroup.set_child_below_sibling(this._slot, null);
     }
 
     scroll(app, event) {
@@ -419,15 +444,15 @@ class Dock {
             });
             const desktop = this.revealed || dash.hover || this.menuOpen || !covered;
             const shown = inOverview && !(this.primary && moving) ? !this.primary : desktop;
-            return [shown, height, desktop];
+            return [shown, height, covered];
         };
-        let [show, height, desktop] = decide(false);
+        let [show, height, covered] = decide(false);
         // A hidden dock's size is from before it hid: measured again before it
         // appears, as its icons may have changed meanwhile
         if (show && !dash.visible)
-            [show, height, desktop] = decide(true);
+            [show, height, covered] = decide(true);
         if (!this.primary)
-            this._setUnderOverview(inOverview && moving && !desktop);
+            this._setUnderOverview(inOverview && covered);
         if (show === this._shown)
             return;
         this._shown = show;
@@ -660,20 +685,18 @@ export default class PlainDock extends Extension {
     }
 
     // Windows move in bursts: one check per frame covers a whole drag. With
-    // refresh, the docks also relist their apps then. In the overview the
-    // docks keep their place until it closes, but their apps still follow.
+    // refresh, the docks also relist their apps then. A workspace change in
+    // the overview can change which secondary docks the windows will cover.
     queueSync(refresh = false) {
         if (refresh)
             this._refreshPending = true;
-        if (this._laterId || (Main.overview.visible && !this._refreshPending))
+        if (this._laterId ||
+            (Main.overview.visible && !this._refreshPending && this._docks.length === 1))
             return;
         this._laterId = global.compositor.get_laters().add(
             Meta.LaterType.BEFORE_REDRAW, () => {
                 this._laterId = 0;
-                if (Main.overview.visible)
-                    this._refresh();
-                else
-                    this._syncAll(true);
+                this._syncAll(!Main.overview.visible);
                 return GLib.SOURCE_REMOVE;
             });
     }
