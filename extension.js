@@ -433,7 +433,8 @@ class Dock {
         const moving = this.ext.overviewMoving;
         // In the overview the primary dock leaves its place to the overview's
         // dash, but covers it as on the desktop while the overview opens and
-        // closes, as the dash lines up with it only once the overview is open.
+        // closes, or a swipe leaves it, as the dash lines up with it only once
+        // the overview is open.
         // The others stay throughout, as GNOME has no dash there.
         const decide = remeasure => {
             const [left, top, width, height] = this._rect(remeasure);
@@ -488,6 +489,7 @@ export default class PlainDock extends Extension {
         this._windows = new Set();
         this._laterId = 0;
         this.overviewMoving = false;
+        this._overviewState = null;
         this._buildPending = false;
         this._refreshPending = false;
 
@@ -506,6 +508,26 @@ export default class PlainDock extends Extension {
             this.overviewMoving = moving;
             this._syncAll(false);
         };
+        // A swipe back to the desktop sends 'hiding' only when the fingers
+        // lift. Until then the desktop grows back over the overview's dash:
+        // the primary dock comes back as soon as the swipe leaves the
+        // window picker, and goes again if the swipe returns to it.
+        const picker = OverviewControls.ControlsState?.WINDOW_PICKER;
+        const followSwipe = () => {
+            const state = Main.overview._overview?.controls?._stateAdjustment;
+            if (picker === undefined || typeof state?.value !== 'number')
+                return;
+            this._overviewState = state;
+            state.connectObject('notify::value', () => {
+                const leaving = state.value < picker;
+                if (leaving !== this.overviewMoving)
+                    overviewSync(leaving);
+            }, this);
+        };
+        const unfollowSwipe = () => {
+            this._overviewState?.disconnectObject(this);
+            this._overviewState = null;
+        };
         Main.overview.connectObject(
             'showing', () => {
                 for (const dock of this._docks) {
@@ -514,9 +536,19 @@ export default class PlainDock extends Extension {
                 }
                 overviewSync(true);
             },
-            'shown', () => overviewSync(false),
-            'hiding', () => overviewSync(true),
-            'hidden', () => overviewSync(false),
+            'shown', () => {
+                overviewSync(false);
+                if (!this._overviewState)
+                    followSwipe();
+            },
+            'hiding', () => {
+                unfollowSwipe();
+                overviewSync(true);
+            },
+            'hidden', () => {
+                unfollowSwipe();
+                overviewSync(false);
+            },
             this);
 
         // Isolated docks relist their apps when what they list changes. A new
@@ -551,6 +583,8 @@ export default class PlainDock extends Extension {
 
         global.workspace_manager.disconnectObject(this);
         global.display.disconnectObject(this);
+        this._overviewState?.disconnectObject(this);
+        this._overviewState = null;
         Main.overview.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         this._settings.disconnectObject(this);

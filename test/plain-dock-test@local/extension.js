@@ -489,10 +489,15 @@ async function run(dir) {
     check('swipe out before release: the fullscreen preview covers the second dock',
         Main.overview.visibleTarget && inOverviewGroup(docks()[1]) &&
         fullscreenPreview?.contains(secondTarget()));
+    // The primary has no window: the desktop growing back covers the dash
+    check('swipe out before release: the uncovered primary dock is back',
+        docks()[0]._shown && docks()[0].dash.mapped, `shown=${shownList()}`);
     await shot('10c-fullscreen-swipe');
     await finishSwipe(1);
     check('swipe cancelled: the second dock takes clicks again',
         docks()[1]._slot.contains(secondTarget()));
+    check('swipe cancelled: the primary dock hands over to the overview dash again',
+        shownList() === 'false,true', `shown=${shownList()}`);
     await swipeTo(0.2);
     await finishSwipe(0);
     check('swipe completed: the second dock is hidden behind the fullscreen window',
