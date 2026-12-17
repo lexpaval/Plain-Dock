@@ -36,6 +36,10 @@ const HIDE_DELAY = 500;
 // One window per scroll step: a touchpad sends a stream of small ones
 const SCROLL_INTERVAL = 250;
 
+// Icons that come and go at once, beyond which none animates: a workspace
+// switch that relists the dock does not set every icon moving
+const ANIMATED_CHANGES = 2;
+
 // Tooltips, notifications and drag icons are left out: too short-lived to
 // slide the dock away for
 const COVERING_TYPES = new Set([
@@ -75,6 +79,8 @@ class DockDash extends Dash {
     _init(dock) {
         this._dock = dock;
         this._badges = new WeakMap();
+        this._removed = null;
+        this._filled = false;
         super._init();
 
         if (dock.ext.isolate && this._appSystem) {
@@ -118,7 +124,71 @@ class DockDash extends Dash {
 
         if (dock.ext.badgeStyle)
             this.updateBadge(icon);
+
+        // GNOME destroys an icon that leaves outside the overview: held back
+        // for _redisplay(), which decides how it goes. Marked as leaving, so
+        // GNOME's icon size and separator leave it out meanwhile.
+        if (typeof item.animateOutAndDestroy === 'function') {
+            const destroy = item.destroy.bind(item);
+            item.destroy = () => {
+                if (!this._removed || item.animatingOut) {
+                    destroy();
+                    return;
+                }
+                item.animatingOut = true;
+                this._removed.push(item);
+            };
+        }
         return item;
+    }
+
+    // GNOME's animation for icons coming and going, which it runs only in the
+    // overview: on the desktop too, while the dock is in view and not
+    // sliding, as GNOME's waits for the overview to stop moving. Its duration
+    // follows GNOME's: none with Reduce Animation on.
+    _redisplay() {
+        const box = this._box;
+        if (!box || Main.overview.visible) {
+            super._redisplay();
+            return;
+        }
+        // GNOME would take an icon still shrinking away for one listed
+        for (const item of box.get_children()) {
+            if (item.animatingOut)
+                item.destroy();
+        }
+        // Not on the first fill, where every icon would grow in at once
+        const animate = this._filled && this.mapped && !this.get_transition('translation-y');
+        this._filled = true;
+        if (!animate) {
+            super._redisplay();
+            return;
+        }
+
+        const before = new Set(box.get_children());
+        this._removed = [];
+        let removed;
+        try {
+            super._redisplay();
+        } finally {
+            removed = this._removed;
+            this._removed = null;
+        }
+        const added = box.get_children().filter(item => !before.has(item) && item.child?.app);
+        const few = added.length + removed.length <= ANIMATED_CHANGES;
+        for (const item of removed) {
+            if (few)
+                item.animateOutAndDestroy();
+            else
+                item.destroy();
+        }
+        // GNOME showed them at once
+        if (few) {
+            for (const item of added) {
+                item.set({scale_x: 0, scale_y: 0, opacity: 0});
+                item.show(true);
+            }
+        }
     }
 
     _itemMenuStateChanged(item, opened) {

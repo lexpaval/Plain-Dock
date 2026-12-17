@@ -13,6 +13,8 @@
   drag and drop and Show Apps all behave as they do there.
 - It sits where the overview's dash sits, at the same size, so opening the
   overview hands over to it in place.
+- Apps grow into it as they open and shrink away as they close, as in the
+  overview's dash.
 - It slides away when a window overlaps it, and comes back when none does.
 - Push the pointer against the bottom edge to bring it up over a window.
 - Nothing runs while no window moves.

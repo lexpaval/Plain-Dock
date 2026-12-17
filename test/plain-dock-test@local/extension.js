@@ -148,6 +148,31 @@ async function run(dir) {
     check('pinned app back: centred and wider again',
         centred(dock()) && slotX(dock()) === wideX(dock()) && dock()._slot.width === wideWidth,
         `x=${slotX(dock())} width=${dock()._slot.width}`);
+
+    // Icons coming and going: GNOME's animation, as in the overview
+    const items = () => dock().dash._box.get_children().filter(item => item.child?.app);
+    const settingsItem = () => items().find(item =>
+        item.child.app.get_id() === favorites[favorites.length - 1]);
+    // The scales each icon goes through: none between 0 and 1 when at once.
+    // Sampling at a set time would miss a short animation on a slow frame.
+    {
+        const going = [], coming = [];
+        const watch = (item, scales) => item.connect('notify::scale-x', () => scales.push(item.scale_x));
+        const leaving = settingsItem();
+        watch(leaving, going);
+        global.settings.set_strv('favorite-apps', favorites.slice(0, -1));
+        await wait(1000);
+        const box = dock().dash._box;
+        const addedId = box.connect('child-added', (_box, item) => watch(item, coming));
+        global.settings.set_strv('favorite-apps', favorites);
+        await wait(1000);
+        box.disconnect(addedId);
+        const midway = scales => scales.some(s => s > 0 && s < 1);
+        const settled = !items().includes(leaving) && settingsItem()?.scale_x === 1;
+        check('an icon shrinks away and grows in', midway(going) && midway(coming) && settled,
+            `out=${going.length} in=${coming.join(',')}`);
+    }
+
     win.move_frame(true, ...overDock(500));
     await wait(1000);
 
